@@ -36,6 +36,10 @@ cd android
 - 不要 reformat 无关文件，不要顺手改业务口径。
 - 安全相关改动优先走私密 Security Advisory，不要在公开 PR 里贴敏感数据。
 
+## 署名
+
+被采纳的代码、文档、设计思路、测试或数据口径修正，会登记到 [CONTRIBUTORS.md](CONTRIBUTORS.md)；提交信息使用 `Contributed-by: @handle` 或 `Co-authored-by:`。
+
 ## 免责声明
 
 提交贡献即表示你同意：本项目仅用于学习与个人记账研究，不构成投资建议；贡献者需自行确保提交内容不包含敏感信息，并自行承担其改动的安全与合规责任。

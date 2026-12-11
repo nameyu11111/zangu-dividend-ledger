@@ -48,6 +48,12 @@ python -m http.server 8080
 - 导出的 JSON/CSV/PDF 可能包含真实账本，请勿提交到公开仓库。
 - 详细安全说明见 [SECURITY.md](SECURITY.md)，参与贡献见 [CONTRIBUTING.md](CONTRIBUTING.md)。
 
+## 维护与贡献
+
+- 每次优化前先检查 Fork/PR：`pwsh ./scripts/check-forks.ps1`。
+- 维护流程见 [MAINTAINING.md](MAINTAINING.md)。
+- 被采纳的贡献登记在 [CONTRIBUTORS.md](CONTRIBUTORS.md)。
+
 ## 下载校验
 
 只信任本仓库 Releases 或从本仓库源码自行构建的版本。下载 APK 后请自行校验 SHA-256 和签名证书；第三方转发的安装包不受维护者控制。
