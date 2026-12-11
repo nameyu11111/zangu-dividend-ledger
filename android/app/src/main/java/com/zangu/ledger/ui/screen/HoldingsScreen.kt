@@ -50,7 +50,7 @@ import java.util.Locale
 /**
  * S4 持仓页（对齐网页版 viewHoldings）：
  * - 卡片：名称/代码、成本(含成本股息率)、现价(含现价股息率)、持有天数、市值、盈亏、攒股进度
- * - 展开：10 项 KPI + 红利税分档 + 加仓/减仓/拉分红/编辑
+ * - 展开：收息/交易 KPI（与上方卡片不重复）+ 红利税分档 + 加仓/减仓/拉分红/编辑
  * - 顶部：＋添加持仓
  */
 @Composable
@@ -257,19 +257,13 @@ private fun HoldingCard(
             HorizontalDivider(color = Palette.Line)
             Spacer(Modifier.height(12.dp))
 
-            // 10 项 KPI（对齐网页版 grid2）
+            // 展开区只保留上方卡片没有的信息：盈利率 / 收息 / 手续费
             val cells = listOf(
-                "现价" to Fmt.price(stats.price),
-                "持仓市值" to Fmt.moneyInt(stats.marketValue),
-                "浮动盈亏" to Fmt.signed(stats.pnl),
                 "盈利率" to Fmt.signedPct(stats.pnlPct),
                 "每股年派息" to (if (stats.dps > 0) Fmt.price(stats.dps) else "—"),
-                "成本股息率" to Fmt.pct(stats.yieldOnCost),
                 "年化收息" to Fmt.moneyInt(stats.annualIncomeNet) + " 税后",
                 "今年已收" to Fmt.moneyInt(stats.paidThisYear),
-                "持有天数" to (stats.holdDays?.let { if (it <= 0) "今天" else "$it 天" } ?: "—"),
                 "累计已收" to Fmt.money(stats.paidTotal),
-                "已实现盈亏" to Fmt.signed(realizedPnl(trades)),
                 "累计手续费" to Fmt.money(trades.sumOf { it.fee })
             )
             cells.chunked(2).forEach { pair ->
@@ -323,10 +317,6 @@ private fun HoldingCard(
         }
     }
 }
-
-/** 已实现盈亏：卖出净回款 - 卖出股数 × 卖出时成本价 */
-private fun realizedPnl(trades: List<com.zangu.ledger.data.local.TradeEntity>): Double =
-    trades.filter { it.side == "sell" }.sumOf { it.netAmount - it.costPrice * it.qty }
 
 /** 红利税分档：三段显示股数与税率（对齐网页版 taxBlock） */
 @Composable
