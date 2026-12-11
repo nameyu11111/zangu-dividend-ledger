@@ -427,7 +427,7 @@ private fun MenuList(initialIndex: Int = 0, content: @Composable ColumnScope.() 
     }
     Column(
         Modifier
-            .heightIn(max = 240.dp)
+            .heightIn(max = 192.dp)
             .verticalScroll(scroll),
         content = content
     )
