@@ -525,7 +525,11 @@ private fun DatePartPicker(
 
 /** 开始持有日期：年 / 月 / 日下拉，不再手输 */
 @Composable
-private fun StartDateDropdown(startDate: String, onChange: (String) -> Unit) {
+private fun StartDateDropdown(
+    startDate: String,
+    label: String = "开始持有日期 *",
+    onChange: (String) -> Unit
+) {
     val d = runCatching { LocalDate.parse(startDate) }.getOrElse { LocalDate.now() }
     val currentYear = LocalDate.now().year
     val years = remember(currentYear, d.year) {
@@ -542,7 +546,7 @@ private fun StartDateDropdown(startDate: String, onChange: (String) -> Unit) {
     }
 
     Column(Modifier.padding(bottom = 13.dp)) {
-        Text("开始持有日期 *", fontSize = 12.sp, color = Palette.Ink2, fontWeight = FontWeight.Medium)
+        Text(label, fontSize = 12.sp, color = Palette.Ink2, fontWeight = FontWeight.Medium)
         Spacer(Modifier.height(7.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             DatePartPicker(years, d.year, " 年", Modifier.weight(1.15f)) {
@@ -785,10 +789,7 @@ internal fun AddPositionSheet(
                 if (pp > 0 && qq > 0) fee = Fmt.inputNum(Fee.estimate(pp * qq, isSell = false, isEtf = Fee.isEtf(item.code)))
             }
         }, numeric = true)
-        Field("成交日期", date, { date = it })
-        if (!dateOk) {
-            Text("日期无效", fontSize = 11.sp, color = Palette.Up, modifier = Modifier.padding(bottom = 10.dp))
-        }
+        StartDateDropdown(date, "成交日期 *") { date = it }
         Field(
             "手续费（元）", fee,
             { fee = it; feeTouched = true },
@@ -854,10 +855,7 @@ private fun ReducePositionSheet(item: LedgerItem, vm: LedgerViewModel, onClose: 
                 if (pp > 0 && qq > 0) fee = Fmt.inputNum(Fee.estimate(pp * qq, isSell = true, isEtf = Fee.isEtf(item.code)))
             }
         }, numeric = true, placeholder = "最多 " + Fmt.inputNum(item.shares))
-        Field("卖出日期", date, { date = it })
-        if (!dateOk) {
-            Text("日期无效", fontSize = 11.sp, color = Palette.Up, modifier = Modifier.padding(bottom = 10.dp))
-        }
+        StartDateDropdown(date, "卖出日期 *") { date = it }
         Field(
             "手续费（元）", fee,
             { fee = it; feeTouched = true },
