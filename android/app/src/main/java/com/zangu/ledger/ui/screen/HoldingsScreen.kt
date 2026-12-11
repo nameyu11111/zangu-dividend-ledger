@@ -7,7 +7,9 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.KeyboardArrowDown
@@ -16,12 +18,22 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntRect
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Popup
+import androidx.compose.ui.window.PopupPositionProvider
+import androidx.compose.ui.window.PopupProperties
 import com.zangu.ledger.domain.calc.Calc
 import com.zangu.ledger.domain.calc.Fee
+import com.zangu.ledger.domain.model.Candidate
 import com.zangu.ledger.domain.model.ItemStats
 import com.zangu.ledger.domain.model.LedgerItem
 import com.zangu.ledger.ui.Fmt
@@ -30,6 +42,8 @@ import com.zangu.ledger.ui.theme.NumStyle
 import com.zangu.ledger.ui.theme.Palette
 import com.zangu.ledger.ui.vm.LedgerViewModel
 import java.text.SimpleDateFormat
+import java.time.LocalDate
+import java.time.YearMonth
 import java.util.Date
 import java.util.Locale
 
@@ -400,6 +414,160 @@ private fun IntervalPicker(value: Int, onChange: (Int) -> Unit) {
     }
 }
 
+/** 下拉菜单固定显示约 5 行，超出部分在菜单内滚动；打开时定位到当前值 */
+@Composable
+private fun MenuList(initialIndex: Int = 0, content: @Composable ColumnScope.() -> Unit) {
+    val scroll = rememberScrollState()
+    val itemPx = with(LocalDensity.current) { 48.dp.toPx() }
+    LaunchedEffect(initialIndex, scroll.maxValue) {
+        if (scroll.maxValue > 0) {
+            val target = (initialIndex * itemPx - itemPx * 2).coerceIn(0f, scroll.maxValue.toFloat())
+            scroll.scrollTo(target.toInt())
+        }
+    }
+    Column(
+        Modifier
+            .heightIn(max = 240.dp)
+            .verticalScroll(scroll),
+        content = content
+    )
+}
+
+/** 始终向下展开的菜单，避免在底部弹层里向上翻 */
+@Composable
+private fun BelowDropdown(
+    expanded: Boolean,
+    anchorWidthPx: Int = 0,
+    initialIndex: Int = 0,
+    onDismiss: () -> Unit,
+    content: @Composable ColumnScope.() -> Unit
+) {
+    if (!expanded) return
+    Popup(
+        popupPositionProvider = object : PopupPositionProvider {
+            override fun calculatePosition(
+                anchorBounds: IntRect,
+                windowSize: IntSize,
+                layoutDirection: LayoutDirection,
+                popupContentSize: IntSize
+            ): IntOffset {
+                val x = anchorBounds.left.coerceIn(0, (windowSize.width - popupContentSize.width).coerceAtLeast(0))
+                val below = anchorBounds.bottom + 4
+                val y = if (below + popupContentSize.height <= windowSize.height) {
+                    below
+                } else {
+                    (windowSize.height - popupContentSize.height - 8).coerceAtLeast(8)
+                }
+                return IntOffset(x, y)
+            }
+        },
+        onDismissRequest = onDismiss,
+        properties = PopupProperties(focusable = true)
+    ) {
+        val density = LocalDensity.current
+        Surface(
+            modifier = if (anchorWidthPx > 0) {
+                Modifier.width(with(density) { anchorWidthPx.toDp() })
+            } else {
+                Modifier.widthIn(min = 140.dp, max = 260.dp)
+            },
+            shape = RoundedCornerShape(12.dp),
+            color = Palette.Card,
+            tonalElevation = 3.dp,
+            shadowElevation = 8.dp
+        ) {
+            MenuList(initialIndex = initialIndex, content = content)
+        }
+    }
+}
+
+/** 年/月/日三下拉，保证日期始终合法 */
+@Composable
+private fun DatePartPicker(
+    options: List<Int>,
+    value: Int,
+    suffix: String,
+    modifier: Modifier = Modifier,
+    onChange: (Int) -> Unit
+) {
+    var open by remember { mutableStateOf(false) }
+    var widthPx by remember { mutableStateOf(0) }
+    Box(modifier.onSizeChanged { widthPx = it.width }) {
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .height(52.dp)
+                .background(Palette.Card, RoundedCornerShape(12.dp))
+                .border(1.dp, Palette.Line2, RoundedCornerShape(9.dp))
+                .clickable { open = true }
+                .padding(horizontal = 12.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text("$value$suffix", fontSize = 14.5.sp, color = Palette.Ink, modifier = Modifier.weight(1f))
+            Text("▾", fontSize = 11.sp, color = Palette.Sub)
+        }
+        BelowDropdown(
+            expanded = open,
+            anchorWidthPx = widthPx,
+            initialIndex = options.indexOf(value).coerceAtLeast(0),
+            onDismiss = { open = false }
+        ) {
+            options.forEach { n ->
+                val selected = n == value
+                DropdownMenuItem(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(if (selected) Palette.PrimarySoft else Palette.Card),
+                    text = {
+                        Text(
+                            "$n$suffix",
+                            fontSize = 14.sp,
+                            color = if (selected) Palette.PrimaryDeep else Palette.Ink,
+                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal
+                        )
+                    },
+                    onClick = { onChange(n); open = false }
+                )
+            }
+        }
+    }
+}
+
+/** 开始持有日期：年 / 月 / 日下拉，不再手输 */
+@Composable
+private fun StartDateDropdown(startDate: String, onChange: (String) -> Unit) {
+    val d = runCatching { LocalDate.parse(startDate) }.getOrElse { LocalDate.now() }
+    val currentYear = LocalDate.now().year
+    val years = remember(currentYear, d.year) {
+        ((currentYear - 30)..currentYear).plus(d.year).distinct().sortedDescending()
+    }
+    val months = remember { (1..12).toList() }
+    val days = remember(d.year, d.monthValue) {
+        (1..YearMonth.of(d.year, d.monthValue).lengthOfMonth()).toList()
+    }
+
+    fun emit(y: Int, m: Int, day: Int) {
+        val maxDay = YearMonth.of(y, m).lengthOfMonth()
+        onChange(LocalDate.of(y, m, day.coerceAtMost(maxDay)).toString())
+    }
+
+    Column(Modifier.padding(bottom = 13.dp)) {
+        Text("开始持有日期 *", fontSize = 12.sp, color = Palette.Ink2, fontWeight = FontWeight.Medium)
+        Spacer(Modifier.height(7.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            DatePartPicker(years, d.year, " 年", Modifier.weight(1.15f)) {
+                emit(it, d.monthValue, d.dayOfMonth)
+            }
+            DatePartPicker(months, d.monthValue, " 月", Modifier.weight(0.8f)) {
+                emit(d.year, it, d.dayOfMonth)
+            }
+            DatePartPicker(days, d.dayOfMonth, " 日", Modifier.weight(0.8f)) {
+                emit(d.year, d.monthValue, it)
+            }
+        }
+    }
+}
+
 /** 新增 / 编辑持仓（对齐网页版 itemForm 全字段） */
 @Composable
 private fun ItemFormSheet(vm: LedgerViewModel, item: LedgerItem?, onClose: () -> Unit) {
@@ -417,10 +585,31 @@ private fun ItemFormSheet(vm: LedgerViewModel, item: LedgerItem?, onClose: () ->
     var note by remember { mutableStateOf(item?.note ?: "") }
     var addYield by remember { mutableStateOf(item?.addYield?.let { if (it > 0) Fmt.inputNum(it) else "" } ?: "") }
     var confirmDelete by remember { mutableStateOf(false) }
+    var nameEdited by remember { mutableStateOf(false) }
+    var nameSuggestions by remember { mutableStateOf(emptyList<Candidate>()) }
+    var showNameMenu by remember { mutableStateOf(false) }
+    var nameFieldWidth by remember { mutableStateOf(0) }
+
+    // 输入名称时联想：只在用户手动编辑名称时查，代码自动补名不弹
+    LaunchedEffect(name, nameEdited) {
+        if (!nameEdited || name.trim().length < 2) {
+            nameSuggestions = emptyList()
+            showNameMenu = false
+            return@LaunchedEffect
+        }
+        kotlinx.coroutines.delay(220)
+        vm.searchNames(name) { list ->
+            nameSuggestions = list
+            showNameMenu = list.isNotEmpty()
+        }
+    }
 
     val codeOk = Regex("^\\d{6}$").matches(code.trim())
+    val nameOk = name.trim().isNotEmpty()
+    val sharesOk = (Fmt.toNum(shares) ?: 0.0) > 0
+    val costOk = (Fmt.toNum(cost) ?: 0.0) > 0
     val startDateOk = Calc.isValidDate(Fmt.date(startDate))
-    val canSave = (isNew && codeOk || (!isNew && codeOk)) && startDateOk
+    val canSave = codeOk && nameOk && sharesOk && costOk && startDateOk
 
     BottomSheet(
         title = if (isNew) "添加持仓" else "编辑持仓",
@@ -451,34 +640,69 @@ private fun ItemFormSheet(vm: LedgerViewModel, item: LedgerItem?, onClose: () ->
         SheetScroll {
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 Box(Modifier.weight(1f)) {
-                    Field("代码", code, {
+                    Field("代码 *", code, {
                         code = it
-                        if (Regex("^\\d{6}$").matches(it.trim())) {
-                            market = if (it.first() in "659") 1 else 0
+                        val c = it.trim()
+                        if (Regex("^\\d{6}$").matches(c)) {
+                            market = if (c.first() in "659") 1 else 0
                             // 自动补名称与现价
-                            vm.fillByCode(it.trim()) { nm, px ->
-                                if (name.isBlank()) name = nm
+                            vm.fillByCode(c) { nm, px ->
+                                if (nm.isNotBlank() && nm != c) {
+                                    name = nm
+                                    nameEdited = false
+                                }
                                 if (manualPrice.isBlank() && px > 0) manualPrice = Fmt.inputNum(px)
                             }
                         }
                     }, numeric = true, placeholder = "600900", enabled = isNew)
                 }
-                Box(Modifier.weight(1f)) {
-                    Field("名称", name, { name = it }, placeholder = "长江电力")
+                Box(Modifier.weight(1f).onSizeChanged { nameFieldWidth = it.width }) {
+                    Field("名称 *", name, {
+                        name = it
+                        nameEdited = true
+                        if (it.trim().length < 2) {
+                            nameSuggestions = emptyList()
+                            showNameMenu = false
+                        }
+                    }, placeholder = "输入名称或代码")
+                    BelowDropdown(
+                        expanded = showNameMenu && nameSuggestions.isNotEmpty(),
+                        anchorWidthPx = nameFieldWidth,
+                        onDismiss = { showNameMenu = false }
+                    ) {
+                        nameSuggestions.forEach { c ->
+                            DropdownMenuItem(
+                                text = { Text(c.name, fontSize = 14.sp) },
+                                onClick = {
+                                    name = c.name
+                                    code = c.code
+                                    market = c.market
+                                    nameEdited = false
+                                    showNameMenu = false
+                                    vm.fillByCode(c.code) { _, px ->
+                                        if (manualPrice.isBlank() && px > 0) manualPrice = Fmt.inputNum(px)
+                                    }
+                                }
+                            )
+                        }
+                    }
                 }
             }
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 Box(Modifier.weight(1f)) {
-                    Field("持有股数", shares, { shares = it }, numeric = true)
+                    Field("持有股数 *", shares, { shares = it }, numeric = true)
                 }
                 Box(Modifier.weight(1f)) {
-                    Field("成本价", cost, { cost = it }, numeric = true)
+                    Field("成本价 *", cost, { cost = it }, numeric = true)
                 }
             }
-            Field("开始持有日期", startDate, { startDate = it })
-            if (!startDateOk) {
-                Text("日期无效", fontSize = 11.sp, color = Palette.Up, modifier = Modifier.padding(bottom = 10.dp))
-            }
+            StartDateDropdown(startDate) { startDate = it }
+            Text(
+                "选填",
+                fontSize = 11.5.sp,
+                color = Palette.Sub,
+                modifier = Modifier.padding(top = 2.dp, bottom = 7.dp)
+            )
             Field("手动现价（留空用行情）", manualPrice, { manualPrice = it }, numeric = true)
             Field("目标股数", target, { target = it }, numeric = true, placeholder = "50000")
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.Top) {

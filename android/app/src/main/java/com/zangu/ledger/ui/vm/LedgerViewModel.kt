@@ -18,6 +18,7 @@ import com.zangu.ledger.domain.model.YieldHit
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
 /**
@@ -299,6 +300,25 @@ class LedgerViewModel : ViewModel() {
             val q = runCatching { App.instance.sources.quoteOne(code, market) }.getOrNull()
             runCatching { App.instance.repo.syncDivHist(code) }
             done(q?.name ?: code, q?.price ?: 0.0)
+        }
+    }
+
+    /** 新增持仓时按名称联想（只回名称/代码，不补行情、不污染候选列表） */
+    private var nameSearchJob: kotlinx.coroutines.Job? = null
+
+    fun searchNames(keyword: String, done: (List<com.zangu.ledger.domain.model.Candidate>) -> Unit) {
+        nameSearchJob?.cancel()
+        val q = keyword.trim()
+        if (q.length < 2) {
+            done(emptyList())
+            return
+        }
+        nameSearchJob = viewModelScope.launch {
+            val list = runCatching {
+                com.zangu.ledger.data.remote.StockSearch.search(q)
+            }.getOrDefault(emptyList())
+            if (!isActive) return@launch
+            done(list)
         }
     }
 

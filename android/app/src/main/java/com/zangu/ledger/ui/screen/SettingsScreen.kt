@@ -244,7 +244,7 @@ fun SettingsScreen(vm: LedgerViewModel, onBack: () -> Unit) {
         CardBox {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                 Text("版本", fontSize = 12.sp, color = Palette.Sub)
-                Text("2.5.0", style = NumStyle.copy(fontSize = 12.sp), color = Palette.Ink2)
+                Text("2.5.1", style = NumStyle.copy(fontSize = 12.sp), color = Palette.Ink2)
             }
             Spacer(Modifier.height(6.dp))
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
@@ -272,7 +272,7 @@ fun SettingsScreen(vm: LedgerViewModel, onBack: () -> Unit) {
 
         Spacer(Modifier.height(24.dp))
         Text(
-            "攒股收息账本 · v2.5.0 安卓版",
+            "攒股收息账本 · v2.5.1 安卓版",
             fontSize = 11.sp, color = Palette.Sub,
             modifier = Modifier.fillMaxWidth().padding(bottom = 80.dp),
             textAlign = androidx.compose.ui.text.style.TextAlign.Center
