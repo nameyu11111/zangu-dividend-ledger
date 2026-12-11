@@ -1,0 +1,2311 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<script>
+/* 旧版自愈：SW 回落缓存时会在 head 里注入一段 HTML 注释标记（见 sw.js 的 CACHE_MARK）。
+   若本页来自缓存，先探网络；通的话清掉缓存 + 注销旧 SW 后重载一次（每个会话只做一次）。 */
+(function selfHeal(){
+  try{
+    /* 标记是 SW 注入的独立注释节点；脚本源码里不写完整字符串，避免误判 */
+    if(!document.head || document.head.innerHTML.indexOf('<!--'+'FROM_SW'+'_CACHE-->') < 0) return;
+    if(!('serviceWorker' in navigator)) return;
+    if(sessionStorage.getItem('zangu_healed')) return;      /* 防死循环 */
+    sessionStorage.setItem('zangu_healed','1');
+    (async()=>{
+      try{
+        /* 先探网络：离线就老实用缓存版，别把缓存清了 */
+        const probe=await fetch('./manifest.json'+(location.search||''),{cache:'no-store'});
+        if(!probe||!probe.ok) return;
+        const ks=await caches.keys();
+        await Promise.all(ks.map(k=>caches.delete(k)));
+        const regs=await navigator.serviceWorker.getRegistrations();
+        await Promise.all(regs.map(r=>r.unregister()));
+        location.reload();
+      }catch(e){}
+    })();
+  }catch(e){}
+})();
+</script>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
+<meta name="theme-color" content="#f3f4f6">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="攒股收息">
+<title>攒股收息账本</title>
+<script async src="https://cdn.jsdelivr.net/npm/@tencent-ai/workbuddy-analytics@latest/lib/analytics.global.js"></script>
+<link rel="manifest" id="mfLink" href="manifest.json">
+<link rel="icon" href="icon-192.png">
+<link rel="apple-touch-icon" href="icon-192.png">
+<style>
+/* ===== 主题变量：暖调（纯色，无渐变） ===== */
+:root{
+  --bg:#f3f4f6;
+  --card:#ffffff;
+  --panel:#f6f7f9;
+  --ink:#161d29;
+  --ink-2:#334155;
+  --sub:#6b7686;
+  --line:#e6e9ed;
+  --line-2:#d9dee4;
+  --up:#c0392b;
+  --down:#1f8a5f;
+  --primary:#1f3a5f;
+  --primary-deep:#162c4a;
+  --warm:#eef1f5;
+  --warm-2:#e2e7ee;
+  --gold:#a0803f;
+  --gold-soft:#f4f1ea;
+  --radius:14px;
+  --shadow-sm:0 1px 2px rgba(15,23,42,.03);
+  --shadow:0 1px 3px rgba(15,23,42,.05);
+}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+html,body{margin:0;padding:0}
+html{background-color:#f3f4f6}   /* 启动瞬间兜底：与 manifest background_color、页面底色三者一致 */
+body{
+  color:var(--ink);
+  background-color:var(--bg);
+  font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Hiragino Sans GB","Microsoft YaHei",system-ui,sans-serif;
+  font-size:15px; line-height:1.5;
+  -webkit-font-smoothing:antialiased;
+}
+body.lock{overflow:hidden}
+#app{max-width:600px;margin:0 auto;min-height:100vh;position:relative}
+/* 顶部提醒条 */
+.tipbar{margin:10px 14px 0;padding:11px 13px;border-radius:10px;
+  background:#fff;color:var(--ink-2);border:1px solid var(--line-2);border-left:3px solid var(--gold);
+  font-size:12.5px;line-height:1.55;display:flex;align-items:center;gap:8px;cursor:pointer;
+  box-shadow:var(--shadow-sm)}
+.tipbar b{color:var(--ink);font-weight:650}
+.tipbar[hidden]{display:none}
+.tipbar .tp-t{flex:1;min-width:0}
+.tipbar .tp-a{font-weight:600;white-space:nowrap;font-size:12px;color:var(--primary)}
+.num{font-variant-numeric:tabular-nums;font-feature-settings:"tnum"}
+.up{color:var(--up)} .down{color:var(--down)} .muted{color:var(--sub)}
+.small{font-size:12px;color:var(--sub)}
+
+/* ===== 顶部 ===== */
+header{
+  position:sticky;top:0;z-index:30;
+  padding:18px 16px 12px;
+  padding-top:calc(18px + env(safe-area-inset-top));
+  background:var(--bg);
+  border-bottom:1px solid var(--line);
+}
+.hd-row{display:flex;align-items:center;justify-content:space-between;gap:10px}
+.hd-title{font-size:18.5px;font-weight:700;letter-spacing:0;color:var(--ink);display:flex;align-items:center;gap:9px}
+.hd-title:before{content:"";width:3px;height:17px;border-radius:2px;background:var(--primary);display:inline-block}
+.hd-sub{font-size:11.5px;color:var(--sub);margin-top:5px;padding-left:16px}
+.hd-btn{
+  border:1px solid var(--line-2);background:#fff;color:var(--ink-2);
+  border-radius:8px;padding:8px 13px;font-size:12.5px;font-weight:600;
+  display:flex;align-items:center;gap:6px;cursor:pointer;
+}
+.hd-btn:active{transform:scale(.97);background:var(--warm)}
+.hd-btn.spin svg{animation:rot .9s linear infinite}
+@keyframes rot{to{transform:rotate(360deg)}}
+
+/* ===== 布局 ===== */
+main{padding:16px 14px 96px}
+.card{
+  background:var(--card);border-radius:var(--radius);padding:16px;
+  margin-bottom:12px;border:1px solid var(--line);
+  box-shadow:var(--shadow);
+}
+.card.pad0{padding:0;overflow:hidden}
+.sec-head{display:flex;align-items:center;justify-content:space-between;margin:22px 4px 10px}
+.sec-head h2{font-size:13px;margin:0;font-weight:700;color:var(--ink-2);letter-spacing:.4px;
+  display:flex;align-items:center;gap:8px}
+.sec-head .link{font-size:12px;color:var(--primary-deep);cursor:pointer;font-weight:600}
+.row{display:flex;align-items:center;justify-content:space-between;gap:10px}
+.grid2{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.grid3{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}
+.hr{height:1px;background:var(--line);margin:12px -16px}
+
+/* ===== 主视觉 ===== */
+.hero{
+  position:relative;margin-bottom:12px;
+  background:var(--primary);
+  border:1px solid var(--primary-deep);
+  border-radius:16px;padding:20px 18px 16px;
+  box-shadow:var(--shadow);
+}
+.hero .lbl{font-size:12px;color:rgba(255,255,255,.68);letter-spacing:.4px}
+.hero .big{font-size:34px;font-weight:700;letter-spacing:-1px;margin-top:6px;color:#fff}
+.hero .chg{font-size:12.5px;color:rgba(255,255,255,.72);margin-top:8px}
+.hero .chg b{font-weight:650}
+.hero .mini{
+  display:grid;grid-template-columns:1fr 1fr 1fr;gap:6px;margin-top:18px;
+  border-top:1px solid rgba(255,255,255,.16);padding-top:14px;
+}
+.hero .mini div{font-size:11px;color:rgba(255,255,255,.62)}
+.hero .mini b{display:block;font-size:15.5px;font-weight:700;color:#fff;margin-top:3px;letter-spacing:-.2px}
+.hero .uplabel{color:#ff9d8e} .hero .downlabel{color:#6fd6a8}
+
+/* ===== 指标卡 ===== */
+.kpi{
+  background:var(--panel);
+  border:1px solid var(--line);border-radius:11px;padding:12px 13px;
+}
+.kpi .t{font-size:11.5px;color:var(--sub);line-height:1.35}
+.kpi .v{font-size:18px;font-weight:700;margin-top:5px;letter-spacing:-.4px;color:var(--ink)}
+.kpi .u{font-size:11px;color:var(--sub);font-weight:500;margin-left:3px;letter-spacing:0}
+
+/* ===== 列表 ===== */
+.it{padding:13px 16px;border-bottom:1px solid var(--line);cursor:pointer;transition:background .15s}
+.it:last-child{border-bottom:none}
+.it:active{background:var(--panel)}
+.it .n{font-size:14.5px;font-weight:650;color:var(--ink)}
+.it .c{font-size:11px;color:var(--sub);margin-left:7px;font-weight:400;letter-spacing:.2px}
+.it .s{font-size:11.5px;color:var(--sub);margin-top:4px}
+.it .r{text-align:right;white-space:nowrap}
+.it .v{font-size:15px;font-weight:700;letter-spacing:-.2px}
+.it .d{font-size:11.5px;margin-top:3px}
+.tag{display:inline-block;font-size:10.5px;padding:1px 6px;border-radius:4px;
+  background:transparent;color:var(--sub);border:1px solid var(--line-2);margin-left:6px;font-weight:600}
+.tag.gold{background:var(--gold-soft);color:#8f6317}
+.tag.green{background:#eaf5ee;color:#1c7a56}
+
+/* ===== 搜索候选 ===== */
+/* 拖拽把手：按住 0.1 秒后可上下拖动排序 */
+.mv{flex:none;width:22px;height:34px;margin-left:8px;display:grid;place-items:center;
+  color:#a9b4c2;cursor:grab;touch-action:none;border-radius:5px}
+.mv:active{color:var(--sub);background:var(--panel)}
+.mv svg{width:14px;height:14px;display:block}
+/* 长按后：该行浮起来 */
+.it.drag-on{background:#fff;box-shadow:0 10px 28px -10px rgba(15,23,42,.32);
+  border-radius:10px;z-index:60;border-bottom-color:transparent;opacity:.97}
+.it.drag-on .mv{color:var(--primary)}
+.it.drag-ph{background:var(--panel);border-radius:9px;border:1px dashed var(--line-2);flex:none}
+.it.drag-anim{transition:transform .18s cubic-bezier(.2,.9,.3,1)}
+.sug{border:1px solid var(--line-2);border-radius:9px;background:#fff;overflow:hidden;margin:-4px 0 12px}
+.sug .sg{padding:11px 14px;border-bottom:1px solid var(--line);cursor:pointer;display:flex;
+  align-items:center;justify-content:space-between;gap:10px}
+.sug .sg:last-child{border-bottom:none}
+.sug .sg:active{background:var(--warm)}
+.sug .sg b{font-size:14px;font-weight:650;color:var(--ink)}
+.sug .sg .c{font-size:11px;color:var(--sub);margin-left:7px;font-weight:400;letter-spacing:.2px}
+.sug .sg .ty{font-size:10.5px;color:var(--sub);border:1px solid var(--line-2);padding:1px 6px;border-radius:4px;font-weight:600;white-space:nowrap}
+/* 多选：勾选框 + 行内现价股息率 */
+.sug .sg{justify-content:flex-start}
+.sug .sg.on{background:var(--panel)}
+.sug .sg .ck{width:18px;height:18px;border-radius:5px;border:1.6px solid var(--line-2);flex:none;
+  display:grid;place-items:center;color:#fff;font-size:11px;background:#fff;font-weight:700}
+.sug .sg .ck.on{background:var(--primary);border-color:var(--primary)}
+.sug .sg .sgm{flex:1;min-width:0}
+.sug .sg .sgm .s{font-size:11px;color:var(--sub);margin-top:3px}
+.sug .sg .sgm .s b{font-size:11px;font-weight:650;color:var(--primary-deep)}
+/* 已选清单 */
+.selbox{border:1px solid var(--line);border-radius:9px;background:var(--panel);padding:10px 12px;margin:0 0 12px}
+.selbox .hd{font-size:11.5px;color:var(--sub);margin-bottom:6px}
+.selbox .sl{display:flex;align-items:center;justify-content:space-between;gap:10px;
+  padding:7px 0;border-top:1px solid var(--line)}
+.selbox .sl:first-of-type{border-top:none}
+.selbox .sl b{font-size:13.5px;font-weight:650;color:var(--ink)}
+.selbox .sl .c{font-size:11px;color:var(--sub);margin-left:6px;font-weight:400}
+.selbox .sl .s{font-size:11px;color:var(--sub);margin-top:2px}
+.selbox .sl .x{font-size:12px;color:var(--sub);cursor:pointer;padding:4px 2px;white-space:nowrap}
+.selbox .sl .x:active{color:var(--ink)}
+
+/* 进度条 */
+.pbar{height:5px;border-radius:3px;background:var(--line);overflow:hidden;margin-top:9px}
+.pbar i{display:block;height:100%;border-radius:3px;background:var(--primary);transition:width .4s ease}
+.pbar.gold i{background:var(--gold)}
+
+/* 柱状图 */
+.chart{display:flex;align-items:flex-end;gap:5px;height:118px;margin-top:8px}
+.chart .b{flex:1;display:flex;flex-direction:column;justify-content:flex-end;align-items:center;height:100%}
+.chart .b i{width:100%;max-width:22px;border-radius:3px 3px 1px 1px;background:#4a6b93;min-height:3px}
+.chart .b .bv{font-size:8.5px;line-height:1.2;color:var(--sub);font-weight:600;margin-bottom:3px;
+  white-space:nowrap;letter-spacing:-.2px}
+.chart .b .bv.zero{visibility:hidden}
+.chart .b i.zero{background:var(--line)}
+.chart .b em{font-size:10px;color:var(--sub);font-style:normal;margin-top:7px;white-space:nowrap}
+.wbar{display:flex;height:8px;border-radius:4px;overflow:hidden;background:var(--line);margin:10px 0 12px}
+.wbar i{height:100%}
+
+/* ===== 表单 ===== */
+.f{margin-bottom:14px}
+.f label{display:block;font-size:12px;color:var(--sub);margin-bottom:6px;font-weight:500}
+.f input,.f select,.f textarea{
+  width:100%;border:1px solid var(--line-2);background:#fff;border-radius:9px;
+  padding:11px 13px;font-size:15px;color:var(--ink);font-family:inherit;outline:none;
+  -webkit-appearance:none;appearance:none;transition:border-color .15s,box-shadow .15s;
+}
+.f input:focus,.f select:focus,.f textarea:focus{
+  border-color:var(--primary);box-shadow:0 0 0 3px rgba(31,58,95,.08)}
+.f .hint{font-size:11px;color:var(--sub);margin-top:6px;line-height:1.5}
+.f2{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+
+/* ===== 按钮 ===== */
+.btn{border:none;color:#fff;padding:12px 16px;border-radius:9px;font-size:14.5px;
+  font-weight:600;font-family:inherit;cursor:pointer;background:var(--primary);}
+.btn:active{opacity:.88}
+.btn.ghost{background:var(--warm);color:var(--ink-2)}
+.btn.line{background:#fff;border:1px solid var(--line-2);color:var(--ink-2)}
+.btn.line:active{background:var(--panel)}
+.btn.sm{padding:8px 13px;font-size:12.5px;border-radius:8px}
+.btn.danger{background:#fdf0ee;color:#a8352a;border:1px solid #f3d8d3}
+.btn.block{width:100%}
+.btnrow{display:flex;gap:8px;margin-top:4px;flex-wrap:wrap}
+.pill{display:inline-flex;align-items:center;gap:4px;font-size:12px;padding:7px 12px;border-radius:8px;
+  background:#fff;color:var(--ink-2);border:1px solid var(--line-2);cursor:pointer}
+.pill.on{background:var(--primary);color:#fff;border-color:var(--primary)}
+
+/* ===== 底部弹层 ===== */
+.sheet-wrap{position:fixed;inset:0;z-index:100;display:none}
+.sheet-wrap.on{display:block}
+.sheet-mask{position:absolute;inset:0;background:rgba(15,23,42,.42)}
+.sheet{position:absolute;left:0;right:0;bottom:0;max-width:600px;margin:0 auto;background:#fff;
+  border-radius:18px 18px 0 0;max-height:88vh;display:flex;flex-direction:column;
+  box-shadow:0 -10px 30px -18px rgba(15,23,42,.4);
+  animation:up .22s cubic-bezier(.2,.9,.3,1)}
+@keyframes up{from{transform:translateY(26px);opacity:.5}to{transform:none;opacity:1}}
+.sheet-bar{width:36px;height:4px;border-radius:2px;background:var(--line-2);margin:10px auto 0}
+.sheet-head{display:flex;align-items:center;justify-content:space-between;padding:12px 18px 8px}
+.sheet-head b{font-size:16.5px;letter-spacing:-.2px}
+.sheet-head .x{font-size:12.5px;color:var(--sub);cursor:pointer;padding:4px 2px}
+.sheet-body{padding:8px 18px 18px;overflow:auto;-webkit-overflow-scrolling:touch}
+.sheet-foot{padding:12px 18px calc(14px + env(safe-area-inset-bottom));border-top:1px solid var(--line);
+  display:flex;gap:10px;background:#fff}
+.sheet-foot .btn{flex:1}
+
+/* ===== 底部导航 ===== */
+.tabbar{position:fixed;bottom:0;left:0;right:0;max-width:600px;margin:0 auto;z-index:40;
+  background:#fff;
+  border-top:1px solid var(--line);
+  display:flex;padding:4px 8px calc(6px + env(safe-area-inset-bottom));gap:4px}
+.tabbar button{flex:1;border:none;background:none;padding:9px 0 7px;font-size:11px;color:#8a93a0;
+  font-family:inherit;cursor:pointer;display:flex;flex-direction:column;align-items:center;gap:4px;
+  position:relative;transition:color .18s}
+.tabbar button .ico{display:block;line-height:1}
+.tabbar button .ico svg{width:20px;height:20px;display:block}
+.tabbar button.on{color:var(--primary);font-weight:600}
+.tabbar button.on:after{content:"";position:absolute;top:0;left:50%;transform:translateX(-50%);
+  width:22px;height:2px;border-radius:1px;background:var(--primary)}
+
+/* ===== 杂项 ===== */
+.empty{text-align:center;padding:32px 16px;color:var(--sub);font-size:13px;line-height:1.8}
+.empty b{display:block;color:var(--ink);font-size:15px;margin-bottom:6px}
+.note{font-size:11.5px;color:var(--sub);line-height:1.65;margin-top:10px}
+.chip{font-size:11.5px;padding:2px 8px;border-radius:5px;background:var(--panel);color:var(--ink-2)}
+.toast{position:fixed;left:50%;bottom:90px;transform:translateX(-50%);
+  background:rgba(22,29,41,.94);color:#fff;font-size:13px;padding:11px 18px;border-radius:9px;
+  z-index:200;opacity:0;transition:.22s;pointer-events:none;
+  box-shadow:0 10px 26px -14px rgba(0,0,0,.55)}
+.toast.on{opacity:1;bottom:98px}
+.chk{width:20px;height:20px;border-radius:5px;border:1.6px solid var(--line-2);flex:none;display:grid;
+  place-items:center;color:#fff;font-size:12px;background:#fff}
+.chk.on{background:var(--primary);border-color:var(--primary)}
+
+</style>
+</head>
+<body>
+<div id="app">
+  <header>
+    <div class="hd-row">
+      <div>
+        <div class="hd-title">攒股收息 · 账本</div>
+        <div class="hd-sub" id="hdSub">正在读取本地数据…</div>
+      </div>
+      <button class="hd-btn" id="btnRefresh" data-act="refresh">
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M21 12a9 9 0 1 1-2.6-6.4"/><path d="M21 3v6h-6"/></svg>
+        行情
+      </button>
+    </div>
+  </header>
+  <div id="tip" class="tipbar" data-act="yieldTip" hidden></div>
+  <main id="view"></main>
+  <nav class="tabbar" id="tabbar">
+    <button data-tab="overview" class="on"><span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12A9 9 0 1 1 12 3v9h9z"/><path d="M15.5 3.8A9 9 0 0 1 20.2 8.5"/></svg></span>总览</button>
+    <button data-tab="holdings"><span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><rect x="3.5" y="4.5" width="17" height="6" rx="2"/><rect x="3.5" y="13.5" width="17" height="6" rx="2"/></svg></span>持仓</button>
+    <button data-tab="divs"><span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8.6"/><path d="M8.6 8.2 12 12l3.4-3.8"/><path d="M12 12v4.2"/><path d="M9.2 13.4h5.6"/></svg></span>分红</button>
+    <button data-tab="plan"><span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M4 17.5 9 12l3.2 3.1L20 7"/><path d="M20 7h-4.2"/><path d="M20 7v4.2"/></svg></span>攒股</button>
+  </nav>
+</div>
+<div class="sheet-wrap" id="sheetWrap">
+  <div class="sheet-mask" data-act="closeSheet"></div>
+  <div class="sheet">
+    <div class="sheet-bar"></div>
+    <div class="sheet-head"><b id="sheetTitle">标题</b><span class="x" data-act="closeSheet">关闭</span></div>
+    <div class="sheet-body" id="sheetBody"></div>
+    <div class="sheet-foot" id="sheetFoot"><button class="btn ghost" data-act="closeSheet">取消</button><button class="btn" id="sheetOk">确定</button></div>
+  </div>
+</div>
+<script>
+/* ===================== 基础工具 ===================== */
+const $=(s,r=document)=>r.querySelector(s);
+const LS_KEY='zangu_v1';
+const uid=()=>Date.now().toString(36)+Math.random().toString(36).slice(2,6);
+const pad=n=>String(n).padStart(2,'0');
+const ymd=d=>d.getFullYear()+'-'+pad(d.getMonth()+1)+'-'+pad(d.getDate());
+const todayStr=()=>ymd(new Date());
+const toDate=s=>{ if(!s) return null; const d=new Date(String(s).slice(0,10)+'T00:00:00'); return isNaN(d)?null:d; };
+function dayDiff(from){
+  const d=toDate(from); if(!d) return null;
+  const t=new Date(); t.setHours(0,0,0,0);
+  return Math.round((t.getTime()-d.getTime())/864e5);
+}
+function holdText(n){ return (n==null)?'':(n<0?'日期在未来':(n===0?'今天买入':'持有 '+n+' 天')); }
+/* 两个日期之间相差多少天（可指定参照日） */
+function diffDays(a,b){
+  const d1=toDate(a); let d2=(b instanceof Date)?b:toDate(b);
+  if(!d1||!d2) return null;
+  d1.setHours(0,0,0,0);
+  d2=new Date(d2.getFullYear(),d2.getMonth(),d2.getDate());
+  return Math.round((d2.getTime()-d1.getTime())/864e5);
+}
+/* A 股红利税差别化：≤1 个月 20%，1 个月~1 年 10%，>1 年免征 */
+function taxRateByDays(days){
+  if(days==null) return 0.20;
+  if(days<=30) return 0.20;
+  if(days<=365) return 0.10;
+  return 0;
+}
+/* 按「参照日」把各批次股数归到三个税档 */
+function taxBuckets(it, at){
+  const ref=(at instanceof Date)?at:(at?toDate(at):new Date());
+  const b={s:0,m:0,l:0};
+  (it.lots||[]).forEach(l=>{
+    const q=+l.q||0; if(q<=0) return;
+    const days=diffDays(l.d, ref);
+    if(days!=null && days<=30) b.s+=q;
+    else if(days!=null && days<=365) b.m+=q;
+    else b.l+=q;
+  });
+  return b;
+}
+/* 某一笔派息在「派息日」这一天的税后到手金额 */
+function afterTaxDiv(it, at, perShare){
+  const b=taxBuckets(it, at);
+  return perShare*(b.s*0.8 + b.m*0.9 + b.l*1);
+}
+const fm=(n,d=2)=>(n==null||!isFinite(n))?'—':Number(n).toLocaleString('zh-CN',{minimumFractionDigits:d,maximumFractionDigits:d});
+const f0=n=>(n==null||!isFinite(n))?'—':Math.round(n).toLocaleString('zh-CN');
+const fp=(n,d=2)=>(n==null||!isFinite(n))?'—':(n*100).toFixed(d)+'%';
+const yuan=n=>{const a=Math.abs(n||0); if(a>=1e8)return (n/1e8).toFixed(2)+'亿'; if(a>=1e4)return (n/1e4).toFixed(2)+'万'; return fm(n,0);};
+const cls=n=>n>0?'up':(n<0?'down':'');
+const sgn=n=>n>0?'+':'';
+
+/* ===================== 状态 ===================== */
+function seed(){
+  return {
+    v:1,
+    cfg:{ annualExpense:0, monthGoal:0, yearGoal:0, taxDefault:0, quoteTime:0, demo:true },
+    items:[
+      {id:uid(),code:'601398',market:1,name:'工商银行',shares:20000,cost:5.6,price:null,target:50000,add:500,note:'',startDate:'2024-03-15'},
+      {id:uid(),code:'600900',market:1,name:'长江电力',shares:1500,cost:27.2,price:null,target:4000,add:100,note:'',startDate:'2025-01-08'},
+      {id:uid(),code:'510880',market:1,name:'红利ETF',shares:10000,cost:3.05,price:null,target:30000,add:1000,note:'华泰柏瑞上证红利ETF',startDate:'2025-06-11'}
+    ],
+    divs:[],
+    logs:[],
+    quotes:{}
+  };
+}
+function normalize(s){
+  s=s||{};
+  s.v=1; s.cfg=Object.assign({annualExpense:0,monthGoal:0,yearGoal:0,taxDefault:0,quoteTime:0,demo:false,lastAuto:0,divSkip:[]},s.cfg||{});
+  if(!Array.isArray(s.cfg.divSkip)) s.cfg.divSkip=[];
+  if(!Array.isArray(s.cfg.yieldOrder)) s.cfg.yieldOrder=[];   // 阈值区手动排序（只影响这一个区）
+  if(!s.divHist||typeof s.divHist!=='object') s.divHist={};
+  s.cfg.histVer=+s.cfg.histVer||0;
+  s.cfg.calYear=+s.cfg.calYear||0;
+  s.cfg.addYield=+s.cfg.addYield||0;
+  s.items=Array.isArray(s.items)?s.items:[];
+  s.watch=Array.isArray(s.watch)?s.watch:[];
+  s.watch.forEach(w=>{ w.id=w.id||uid(); w.code=String(w.code||'').trim(); w.name=w.name||w.code;
+    if(w.market==null) w.market=guessMarket(w.code); w.addYield=+w.addYield||0; w.note=w.note||''; });
+  s.divs=Array.isArray(s.divs)?s.divs:[];
+  s.logs=Array.isArray(s.logs)?s.logs:[];
+  s.quotes=s.quotes||{};
+  s.items.forEach(i=>{ i.shares=+i.shares||0; i.cost=+i.cost||0; i.target=+i.target||0; i.add=+i.add||0; i.startDate=i.startDate||''; i.planUnit=i.planUnit||'month'; i.planMonth=+i.planMonth||1;
+    i.planEvery=Math.min(12,Math.max(1,+i.planEvery||(i.planUnit==='year'?12:1)));
+    i.addYield=+i.addYield||0;
+    i.lots=(Array.isArray(i.lots)?i.lots:[]).filter(l=>l&&toDate(l.d)&&+l.q>0).map(l=>({d:String(l.d).slice(0,10),q:+l.q}));
+    const lotSum=i.lots.reduce((a,l)=>a+l.q,0);
+    if(i.shares>0 && (!i.lots.length || Math.abs(lotSum-i.shares)>0.01)){
+      i.lots=[{d:i.startDate||todayStr(), q:i.shares}];      // 老数据：整体算一批
+    }
+    if(!(i.shares>0)) i.lots=[];
+    if(i.market==null) i.market=guessMarket(i.code); });
+  s.divs.forEach(d=>{ d.perShare=+d.perShare||0; d.shares=+d.shares||0; d.tax=+d.tax||0;
+    d.net = (d.perShare*d.shares)*(1-(d.tax||0)/100); });
+  return s;
+}
+function load(){
+  try{ const raw=localStorage.getItem(LS_KEY); if(raw){ const s=JSON.parse(raw); if(s&&s.v===1) return normalize(s); } }catch(e){}
+  return normalize(seed());
+}
+function save(){ try{ localStorage.setItem(LS_KEY,JSON.stringify(S)); }catch(e){ toast('本地存储写入失败：'+e.message); } }
+
+const S=load();
+let TAB='overview';
+const OPEN=new Set();          // 展开的持仓代码
+let IMPORT_PICK=null;          // 分红导入弹层选中项
+
+/* ===================== 数据派生 ===================== */
+function guessMarket(code){ code=String(code||'').trim(); return /^[659]/.test(code)?1:0; }
+function qOf(code){ return S.quotes[code]||null; }
+function itemOf(code){ return S.items.find(i=>i.code===code)||null; }
+function divsOf(code){ return S.divs.filter(d=>d.code===code); }
+/* 观望股：只盯阈值，不进持仓 / 总览 / 分红 */
+function watchOf(code){ return (S.watch||[]).find(w=>w.code===code)||null; }
+function watchList(){ return (S.watch||[]).filter(w=>!itemOf(w.code)); }
+function watchStats(w){
+  return stats({id:w.id,code:w.code,market:w.market,name:w.name,shares:0,cost:0,price:(+w.price>0?+w.price:null),
+    target:0,add:0,note:w.note||'',startDate:'',lots:[],addYield:+w.addYield||0});
+}
+function dp(d){ return toDate(d.payDate||d.exDate); }
+
+/* 标的派息史（来自东财，和用户自己的入账记录分开存） */
+function histOf(code){ return (S.divHist&&S.divHist[code])||[]; }
+function recordHist(code, rows){
+  if(!rows||!rows.length) return;
+  S.divHist=S.divHist||{};
+  const map={};
+  (S.divHist[code]||[]).forEach(r=>{ map[r.exDate]=r; });
+  rows.forEach(r=>{ if(r.exDate&&r.perShare>0) map[r.exDate]={exDate:r.exDate,perShare:r.perShare}; });
+  S.divHist[code]=Object.keys(map).sort().map(k=>map[k]);
+}
+/* 每股年派息：优先用派息史（股息率与买入时间无关），没拉到史时退回自己的入账记录 */
+function annualDps(code){
+  const end=Date.now(), start=end-365*864e5;
+  const hist=histOf(code);
+  if(hist.length){
+    return hist.reduce((a,r)=>{ const t=toDate(r.exDate); return (t&&t.getTime()>=start&&t.getTime()<=end)?a+r.perShare:a; },0);
+  }
+  return divsOf(code).reduce((a,d)=>{ const t=dp(d); if(t&&t.getTime()>=start&&t.getTime()<=end) return a+d.perShare; return a; },0);
+}
+function stats(it){
+  const q=qOf(it.code);
+  const live = !!(q&&isFinite(q.price)&&q.price>0);
+  const price = live ? q.price : (it.price>0?it.price:(it.cost||0));
+  const src = live?'行情':(it.price>0?'手动':'按成本');
+  const chgPct = (q&&isFinite(q.chgPct))?q.chgPct:null;
+  const mv=price*it.shares, cb=(it.cost||0)*it.shares, pnl=mv-cb;
+  const dps=annualDps(it.code);
+  const holdDays = it.startDate ? dayDiff(it.startDate) : null;
+  const year=String(new Date().getFullYear());
+  const paidAll=divsOf(it.code).filter(d=>String((d.payDate||d.exDate||'')).slice(0,4)===year).reduce((a,d)=>a+(d.net||0),0);
+  const paidTotal=divsOf(it.code).reduce((a,d)=>a+(d.net||0),0);
+  return {
+    it, price, src, chgPct, mv, cb, pnl, pnlPct: cb>0?pnl/cb:null, dps,
+    yCost: (it.cost>0?dps/it.cost:null), yPrice: (price>0?dps/price:null),
+    paidAll, paidTotal, holdDays,
+    prog: it.target>0?Math.min(1,it.shares/it.target):null,
+    annIncome: dps*it.shares,
+    annIncomeNet: (function(){
+      const b=taxBuckets(it);                 // 按今天各批次持有天数分档
+      const tot=b.s+b.m+b.l;
+      const factor = tot>0 ? (b.s*0.8+b.m*0.9+b.l)/(tot) : 1;
+      return dps*it.shares*factor;
+    })(),
+    dayPnl: (live&&isFinite(q.prevClose)&&q.prevClose>0)?(price-q.prevClose)*it.shares:null
+  };
+}
+/* 报价日期 → 「今日 / 昨天 / 3 天前 / 涨跌」 */
+function dayLabel(dt){
+  if(!dt) return '涨跌';
+  const d=diffDays(dt, new Date());
+  if(d==null) return '涨跌';
+  if(d<=0) return '今日';
+  if(d===1) return '昨天';
+  return d+' 天前';
+}
+function totals(){
+  const rows=S.items.map(stats);
+  const mv=rows.reduce((a,r)=>a+r.mv,0), cb=rows.reduce((a,r)=>a+r.cb,0);
+  const dayPnl = rows.some(r=>r.dayPnl!=null) ? rows.reduce((a,r)=>a+(r.dayPnl||0),0) : null;
+  const qdates=S.items.map(i=>(S.quotes[i.code]||{}).dt).filter(Boolean).sort();
+  const dayDt=qdates.length?qdates[qdates.length-1]:null;   // 这批报价的日期
+  const annIncome=rows.reduce((a,r)=>a+r.annIncome,0);
+  const annIncomeNet=rows.reduce((a,r)=>a+(r.annIncomeNet||0),0);
+  const year=new Date().getFullYear();
+  const yearPaid=S.divs.filter(d=>String((d.payDate||d.exDate||'')).slice(0,4)===String(year)).reduce((a,d)=>a+(d.net||0),0);
+  const last365=S.divs.filter(d=>{const t=dp(d); return t&&t.getTime()>=Date.now()-365*864e5;}).reduce((a,d)=>a+(d.net||0),0);
+  const allPaid=S.divs.reduce((a,d)=>a+(d.net||0),0);
+  return { rows, mv, cb, pnl:mv-cb, pnlPct: cb>0?(mv-cb)/cb:null, dayPnl, dayDt, annIncome, annIncomeNet, yearPaid, last365, allPaid };
+}
+/* ===================== 通用小组件 ===================== */
+let toastTimer=null;
+function toast(msg){
+  let el=$('#toast');
+  if(!el){ el=document.createElement('div'); el.id='toast'; el.className='toast'; document.body.appendChild(el); }
+  el.textContent=msg; el.classList.add('on');
+  clearTimeout(toastTimer); toastTimer=setTimeout(()=>el.classList.remove('on'),1900);
+}
+function renderHeader(){
+  const t=S.cfg.quoteTime?new Date(S.cfg.quoteTime):null;
+  const when = t ? ('行情 '+pad(t.getHours())+':'+pad(t.getMinutes())+' 更新') : '行情未更新';
+  $('#hdSub').textContent = S.items.length+' 只持仓 · '+when;
+}
+function monthlySeries(n){
+  const out=[]; const now=new Date();
+  for(let i=n-1;i>=0;i--){
+    const d=new Date(now.getFullYear(),now.getMonth()-i,1);
+    const key=d.getFullYear()+'-'+pad(d.getMonth()+1);
+    const v=S.divs.filter(x=>String(x.payDate||x.exDate||'').slice(0,7)===key).reduce((a,x)=>a+(x.net||0),0);
+    out.push({label:(d.getMonth()+1)+'月', value:v, key});
+  }
+  return out;
+}
+function barChart(series){
+  const max=Math.max(1,...series.map(s=>s.value));
+  return '<div class="chart">'+series.map((s,i)=>{
+    const h=Math.max(2,Math.round(s.value/max*74));
+    const showLabel = series.length<=12 || i%2===0;
+    /* 柱顶金额：只给有值的柱显示；整数直接显示，带小数则保留到元 */
+    const v=s.value>0 ? (s.value>=100?f0(s.value):fm(s.value,0)) : '';
+    return '<div class="b"><span class="bv num'+(s.value>0?'':' zero')+'">'+v+'</span>'+
+           '<i class="'+(s.value>0?'':'zero')+'" style="height:'+h+'px"></i>'+
+           '<em>'+(showLabel?s.label:'')+'</em></div>';
+  }).join('')+'</div>';
+}
+function weightBar(rows){
+  const total=rows.reduce((a,r)=>a+r.mv,0)||1;
+  const colors=['#1f3a5f','#3d5f88','#6485ab','#8ea7c4','#b5c6d9','#d3dde8'];
+  const sorted=rows.slice().sort((a,b)=>b.mv-a.mv);
+  const top=sorted.slice(0,5), rest=sorted.slice(5);
+  const segs=top.map((r,i)=>({name:r.it.name,pct:r.mv/total,color:colors[i]}));
+  if(rest.length) segs.push({name:'其他',pct:rest.reduce((a,r)=>a+r.mv,0)/total,color:colors[5]});
+  const bar='<div class="wbar">'+segs.map(s=>'<i style="width:'+(s.pct*100).toFixed(2)+'%;background:'+s.color+'"></i>').join('')+'</div>';
+  const legend='<div style="display:flex;flex-wrap:wrap;gap:10px">'+segs.map(s=>
+    '<span class="small" style="display:flex;align-items:center;gap:5px"><i style="width:8px;height:8px;border-radius:2px;background:'+s.color+';display:inline-block"></i>'+
+    s.name+' <b style="color:var(--ink-2)">'+(s.pct*100).toFixed(1)+'%</b></span>').join('')+'</div>';
+  return bar+legend;
+}
+
+/* ===================== 视图：总览 ===================== */
+function viewOverview(){
+  const T=totals();
+  if(!S.items.length){
+    return '<div class="card"><div class="empty"><b>还没有持仓</b>先去「持仓」加一只你想攒的票<br>分红记录可以从东方财富一键拉取</div>'+
+      '<button class="btn block" data-act="addItem">添加第一只持仓</button></div>';
+  }
+  const dayCls=T.dayPnl>0?'up':(T.dayPnl<0?'down':'');
+  const pnlCls=T.pnl>0?'up':(T.pnl<0?'down':'');
+  const cov = S.cfg.annualExpense>0 ? T.annIncome/S.cfg.annualExpense : null;
+  const avgYCost = T.cb>0 ? (T.rows.reduce((a,r)=>a+r.dps*r.it.shares,0)/T.cb) : null;
+  const monthGoal = S.cfg.monthGoal>0 ? S.cfg.monthGoal : null;
+  const goalPct = monthGoal ? Math.min(1,(T.annIncome/12)/monthGoal) : null;
+
+  let h='';
+  h+='<div class="hero">'+
+      '<div class="lbl">组合总市值（元）</div>'+
+      '<div class="big num">'+fm(T.mv,2)+'</div>'+
+      '<div class="chg">'+dayLabel(T.dayDt)+(T.dayPnl!=null?' <b class="num">'+sgn(T.dayPnl)+fm(T.dayPnl,0)+'</b>':' —')+
+        ' · 累计 <b class="num '+(T.pnl>=0?'uplabel':'downlabel')+'">'+sgn(T.pnl)+fm(T.pnl,0)+'（'+fp(T.pnlPct)+'）</b></div>'+
+      '<div class="mini">'+
+        '<div>总成本<b class="num">'+yuan(T.cb)+'</b></div>'+
+        '<div>累计已收息<b class="num">'+yuan(T.allPaid)+'</b></div>'+
+        '<div>组合成本股息率<b class="num">'+fp(avgYCost)+'</b></div>'+
+      '</div></div>';
+
+  h+='<div class="grid2" style="margin-bottom:12px">'+
+      '<div class="kpi"><div class="t">今年已收股息</div><div class="v num">'+fm(T.yearPaid,0)+'<span class="u">元</span></div></div>'+
+      '<div class="kpi"><div class="t">近 12 个月收息</div><div class="v num">'+fm(T.last365,0)+'<span class="u">元</span></div></div>'+
+      '<div class="kpi"><div class="t">年化收息能力（税后 · 按现持股份）</div><div class="v num">'+fm(T.annIncomeNet||0,0)+'<span class="u">元/年</span></div></div>'+
+      '<div class="kpi"><div class="t">月均被动收入（税后）</div><div class="v num">'+fm((T.annIncomeNet||0)/12,0)+'<span class="u">元/月</span></div></div>'+
+     '</div>';
+
+  if(monthGoal){
+    h+='<div class="card"><div class="row"><div><div class="small">月收息目标进度</div>'+
+       '<div style="font-size:16px;font-weight:700;margin-top:3px;letter-spacing:-.3px" class="num">'+fm((T.annIncomeNet||0)/12,0)+' / '+fm(monthGoal,0)+' 元</div></div>'+
+       '<div style="text-align:right"><div style="font-size:20px;font-weight:750;color:var(--primary-deep);letter-spacing:-.4px" class="num">'+fp(goalPct,1)+'</div></div></div>'+
+       '<div class="pbar"><i style="width:'+(goalPct*100).toFixed(1)+'%"></i></div>'+
+       '<div class="note">按现持股份和近 12 个月实际派息推算，不含未来加仓。</div></div>';
+  }
+  if(cov!=null){
+    h+='<div class="card"><div class="row"><div><div class="small">股息覆盖年支出（FIRE 进度）</div>'+
+       '<div style="font-size:16px;font-weight:700;margin-top:3px;letter-spacing:-.3px" class="num">'+fm(T.annIncome,0)+' / '+fm(S.cfg.annualExpense,0)+' 元</div></div>'+
+       '<div style="text-align:right"><div style="font-size:20px;font-weight:750;color:var(--primary-deep);letter-spacing:-.4px" class="num">'+fp(cov,1)+'</div></div></div>'+
+       '<div class="pbar"><i style="width:'+Math.min(100,cov*100).toFixed(1)+'%"></i></div></div>';
+  }
+
+  const series=monthlySeries(12);
+  const maxM=Math.max(...series.map(s=>s.value));
+  h+='<div class="sec-head"><h2>近 12 个月收息</h2><span class="small">最高 '+fm(maxM,0)+' 元</span></div>';
+  h+='<div class="card">'+barChart(series)+'</div>';
+
+  h+='<div class="sec-head"><h2>持仓结构</h2><span class="link" data-act="go" data-tab="holdings">查看持仓 ›</span></div>';
+  h+='<div class="card">'+weightBar(T.rows)+'</div>';
+
+  const top=T.rows.slice().sort((a,b)=>b.annIncome-a.annIncome).slice(0,3);
+  if(top.some(r=>r.annIncome>0)){
+    h+='<div class="sec-head"><h2>谁在替你收息</h2></div><div class="card pad0">'+top.map((r,i)=>
+      '<div class="it" style="cursor:default"><div class="row"><div><div class="n">'+r.it.name+
+      '<span class="c">'+r.it.code+'</span></div><div class="s">年化 '+fm(r.annIncome,0)+' 元 · 成本股息率 '+fp(r.yCost)+'</div></div>'+
+      '<div class="r"><div class="v num">'+fp(r.annIncome/(T.annIncome||1),0)+'</div><div class="d muted">占比</div></div></div></div>').join('')+'</div>';
+  }
+  return h;
+}
+
+/* ===================== 视图：持仓 ===================== */
+/* 持仓详情里的「红利税分档」 */
+function taxBlock(it){
+  const b=taxBuckets(it);
+  const total=b.s+b.m+b.l;
+  if(!(total>0)) return '';
+  const rows=[
+    ['≤ 1 个月', b.s, '20%'],
+    ['1 个月 ~ 1 年', b.m, '10%'],
+    ['超过 1 年', b.l, '免征']
+  ];
+  return '<div style="margin-top:12px">'+
+    '<div class="small" style="margin-bottom:6px">红利税分档（按今天算持有天数）</div>'+
+    rows.map(([t,q,rate])=>'<div class="row" style="padding:5px 0;border-top:1px solid var(--line)">'+
+      '<div style="font-size:12.5px;color:var(--sub)">'+t+'</div>'+
+      '<div style="text-align:right"><b class="num" style="font-size:13px;'+(q>0?'':'color:var(--sub)')+'">'+f0(q)+' 股</b>'+
+      '<span class="small" style="margin-left:8px">'+rate+'</span></div></div>').join('')+
+    '<div class="note" style="margin-top:6px">A 股红利税持股越久越轻：≤1 个月 20%、1 个月~1 年 10%、超 1 年免征（实际在卖出时补扣）。加仓时填真实成交日，这里就会按批次分开算。</div>'+
+    '</div>';
+}
+function viewHoldings(){
+  let h='';
+  h+='<div class="row" style="margin:0 4px 10px"><div class="small">点卡片展开明细 · 现价来自东方财富</div>'+
+     '<button class="btn sm" data-act="addItem">＋ 添加</button></div>';
+  if(!S.items.length){
+    h+='<div class="card"><div class="empty"><b>持仓是空的</b>添加股票 / ETF 后，可以拉分红、算股息率、看攒股进度</div>'+
+       '<button class="btn block" data-act="addItem">＋ 添加第一只持仓</button></div>';
+    return h;
+  }
+  S.items.forEach(it=>{
+    const r=stats(it); const open=OPEN.has(it.code);
+    const q=qOf(it.code);
+    h+='<div class="card">'+
+      '<div data-act="toggle" data-code="'+it.code+'">'+
+        '<div class="row" style="align-items:flex-start">'+
+          '<div style="min-width:0">'+
+            '<div class="n" style="font-size:15px">'+it.name+'<span class="c">'+it.code+'</span></div>'+
+            (it.target>0?'':'<div class="s num">'+f0(it.shares)+' 股</div>')+
+            '<div class="s num" style="margin-top:2px">成本 '+fm(it.cost,3)+
+              (r.dps>0&&r.yCost!=null?'（'+fp(r.yCost,2)+'）':'')+'</div>'+
+            '<div class="s num" style="margin-top:2px">现价 '+
+              (r.src==='行情'?fm(r.price,3):(r.src==='手动'?fm(r.price,3):'—'))+
+              (r.dps>0&&r.src!=='按成本'&&r.yPrice!=null
+                ? '（'+(r.src==='手动'?'手动，':'')+fp(r.yPrice,2)+'）'
+                : (r.src==='手动'?'（手动）':''))+'</div>'+
+          '</div>'+
+          '<div class="r">'+
+            (r.holdDays!=null?'<div class="d muted num" style="margin-bottom:3px">'+holdText(r.holdDays)+'</div>':'')+
+            '<div class="v num">'+fm(r.mv,0)+'</div>'+
+            '<div class="d num '+cls(r.pnl)+'">'+sgn(r.pnl)+fm(r.pnl,0)+'</div>'+
+          '</div>'+
+        '</div>'+
+        (it.target>0?'<div class="pbar"><i style="width:'+((r.prog||0)*100).toFixed(1)+'%"></i></div>':'')+
+        (it.target>0?'<div class="s num" style="margin-top:5px">攒股 '+f0(it.shares)+' / '+f0(it.target)+' 股（'+fp(r.prog,0)+'）</div>':'')+
+      '</div>';
+    if(open){
+      h+='<div class="hr"></div><div class="grid2" style="gap:8px">'+
+        kpiBox('现价', fm(r.price,3), r.src==='行情'?'':r.src)+
+        kpiBox('持仓市值', fm(r.mv,0))+
+        kpiBox('浮动盈亏', sgn(r.pnl)+fm(r.pnl,0), null, cls(r.pnl))+
+        kpiBox('盈利率', fp(r.pnlPct), null, cls(r.pnl))+
+        kpiBox('每股年派息', fm(r.dps,4))+
+        kpiBox('成本股息率', fp(r.yCost))+
+        kpiBox('年化收息', fm(r.annIncomeNet||0,0), '税后')+
+        kpiBox('今年已收', fm(r.paidAll,0))+
+        kpiBox('持有天数', (r.holdDays==null||r.holdDays<0)?'—':(r.holdDays===0?'今天':r.holdDays+' 天'))+
+        kpiBox('累计已收', fm(r.paidTotal,0))+
+        '</div>'+ taxBlock(it) +
+        '<div class="btnrow" style="margin-top:12px">'+
+          '<button class="btn sm line" data-act="addPos" data-code="'+it.code+'">加仓</button>'+
+          '<button class="btn sm line" data-act="cutPos" data-code="'+it.code+'">减仓</button>'+
+          '<button class="btn sm line" data-act="pullDiv" data-code="'+it.code+'">拉分红</button>'+
+          '<button class="btn sm line" data-act="editItem" data-code="'+it.code+'">编辑</button>'+
+        '</div>'+
+        (it.note?'<div class="note">'+it.note+'</div>':'');
+    }
+    h+='</div>';
+  });
+
+  if(S.logs.length){
+    h+='<div class="sec-head"><h2>最近操作</h2></div><div class="card pad0">'+
+      S.logs.slice(0,6).map(l=>'<div class="it" style="cursor:default;padding:10px 14px"><div class="row">'+
+        '<div class="small">'+l.text+'</div><div class="small">'+l.date.slice(5)+'</div></div></div>').join('')+'</div>';
+  }
+  if(S.cfg.demo===true&&S.items.length===3){
+    h+='<div class="note" style="margin:14px 4px">现在这 3 只是示例持仓，<span style="color:var(--primary);font-weight:600" data-act="resetAll">一键清空重填 ›</span></div>';
+  }
+  return h;
+}
+function kpiBox(t,v,tag,color){
+  return '<div class="kpi" style="padding:11px 12px"><div class="t">'+t+'</div>'+
+    '<div class="v num '+(color||'')+'" style="font-size:16px">'+v+(tag?'<span class="u">'+tag+'</span>':'')+'</div></div>';
+}
+/* ===================== 视图：分红 ===================== */
+/* 单只标的的派息推算（默认推到未来 365 天，可指定截止日） */
+function forecast(code, until){
+  const it=itemOf(code);
+  if(!it || !(it.shares>0)) return [];
+  const recs=histOf(code).length?histOf(code).map(r=>({exDate:r.exDate,perShare:r.perShare})):divsOf(code).filter(d=>d.exDate);
+  if(!recs.length) return [];
+  const today=new Date(); today.setHours(0,0,0,0);
+  const end=until || new Date(today.getTime()+365*864e5);
+
+  /* 建模：找出「近 3 年记录最全的那一年」作为派息模式——那一年的月份 + 该月每股派息。
+     这样不会因为按间隔滚动而漂到不存在的月份，也不会把 4 年里所有出现过的月份都算成每年一次。 */
+  const byYear={};
+  recs.forEach(r=>{
+    const d=toDate(r.exDate); const per=+r.perShare||0;
+    if(!d || !(per>0)) return;
+    if(d.getFullYear()<today.getFullYear()-3) return;
+    (byYear[d.getFullYear()]=byYear[d.getFullYear()]||[]).push({date:d, per:per});
+  });
+  let pattern=null, patternYear=0;
+  Object.keys(byYear).forEach(y=>{
+    const list=byYear[y].sort((a,b)=>a.date-b.date);
+    const yr=+y;
+    if(!pattern || list.length>pattern.length || (list.length===pattern.length && yr>patternYear)){
+      pattern=list; patternYear=yr;
+    }
+  });
+  if(!pattern||!pattern.length) return [];
+  /* 同一年内同月只保留一次（取较晚那条） */
+  const byMonth={};
+  pattern.forEach(p=>{
+    const m=p.date.getMonth();
+    if(!byMonth[m] || p.date>byMonth[m].date) byMonth[m]=p;
+  });
+
+  const out=[];
+  for(let y=today.getFullYear(); y<=end.getFullYear(); y++){
+    Object.keys(byMonth).map(Number).forEach(m=>{
+      const base=byMonth[m];
+      const d=new Date(y, m, base.date.getDate());
+      if(d<today || d>end) return;
+      out.push({date:d, perShare:base.per, amount:afterTaxDiv(it,d,base.per), gross:base.per*it.shares});
+    });
+  }
+  out.sort((a,b)=>a.date-b.date);
+  return out.slice(0,12);
+}
+/* 明年预估的明细数据 */
+function nextYearData(){
+  const yNow=new Date().getFullYear(), ny=yNow+1;
+  const start=new Date(ny,0,1), end=new Date(ny,11,31,23,59,59);
+  const evs=[];
+  S.items.forEach(it=>{
+    forecast(it.code, end).forEach(p=>{
+      if(p.date>=start && p.date<=end){
+        const b=taxBuckets(it, p.date);
+        const gross=isFinite(p.gross)?p.gross:p.perShare*it.shares;
+        evs.push({name:it.name,code:it.code,date:p.date,per:p.perShare,gross:gross,net:p.amount,tax:gross-p.amount,buckets:b});
+      }
+    });
+  });
+  evs.sort((a,b)=>a.date-b.date);
+  return {ny:ny, evs:evs};
+}
+/* 本年「已收 / 剩余预估」数据 */
+function yearRecv(code){
+  const y=String(new Date().getFullYear());
+  return S.divs.filter(d=>d.code===code && String(d.payDate||d.exDate||'').slice(0,4)===y);
+}
+function yearLeft(code){
+  const y=new Date().getFullYear();
+  const end=new Date(y,11,31,23,59,59);
+  return forecast(code,end).filter(p=>p.date.getFullYear()===y);
+}
+/* 累计已收：年 → 股票 → 逐笔 */
+function yearsFromStart(){
+  const cur=new Date().getFullYear();
+  const ys=[];
+  S.items.forEach(i=>{ const d=toDate(i.startDate); if(d) ys.push(d.getFullYear()); });
+  S.divs.forEach(d=>{ const t=toDate(d.payDate||d.exDate); if(t) ys.push(t.getFullYear()); });
+  const min=ys.length?Math.min.apply(null,ys):cur;
+  const out=[]; for(let y=cur;y>=min;y--) out.push(y);
+  return out;
+}
+function divsOfYear(y){
+  return S.divs.filter(d=>String(d.payDate||d.exDate||'').slice(0,4)===String(y));
+}
+function showAllRecv(){
+  const years=yearsFromStart();
+  const rows=years.map(y=>{
+    const ds=divsOfYear(y);
+    const amt=ds.reduce((a,d)=>a+(d.net||0),0);
+    const codes={}; ds.forEach(d=>{ codes[d.code]=1; });
+    return {y:y, n:ds.length, amt:amt, cnt:Object.keys(codes).length};
+  }).filter(r=>r.n>0);
+  if(!rows.length){
+    openSheet('累计收息',
+      '<div class="empty"><b>还没有分红记录</b>记几笔或点「从东方财富拉取」，这里会按年归集</div>', null);
+    return;
+  }
+  const all=rows.reduce((a,r)=>a+r.amt,0);
+  let h='<div class="note" style="margin-top:0">从首次持仓年份开始，按年归集你实际收到的分红净额。点年份可以看那年每只票收了多少。</div>';
+  h+='<div class="card pad0" style="margin-top:10px">'+rows.map(r=>
+    '<div class="it" data-act="yearRecv" data-year="'+r.y+'"><div class="row"><div style="min-width:0">'+
+      '<div class="n" style="font-size:14px">'+r.y+' 年<span class="c">'+r.n+' 笔 · '+r.cnt+' 只</span></div>'+
+    '</div><div class="r"><div class="v num">'+fm(r.amt,0)+'</div><div class="d muted">明细 ›</div></div></div></div>'
+  ).join('')+'</div>';
+  h+='<div class="card" style="margin-top:10px"><div class="row"><div class="small">累计合计（'+rows.length+' 个年份）</div>'+
+     '<div style="text-align:right"><div class="num" style="font-size:18px;font-weight:750;color:var(--primary-deep)">'+fm(all,0)+'</div></div></div></div>';
+  openSheet('累计收息 · 按年', h, null);
+}
+function showYearRecv(y){
+  const ds=divsOfYear(y);
+  const g={};
+  ds.forEach(d=>{
+    const k=d.code;
+    if(!g[k]) g[k]={code:k,name:d.name||k,n:0,amt:0,last:''};
+    g[k].n++; g[k].amt+=(d.net||0);
+    const dt=String(d.payDate||d.exDate||'').slice(0,10);
+    if(dt>g[k].last) g[k].last=dt;
+  });
+  const arr=Object.keys(g).map(k=>g[k]).sort((a,b)=>b.amt-a.amt);
+  const all=arr.reduce((a,x)=>a+x.amt,0);
+  let h='<div class="btnrow" style="margin-bottom:10px"><button class="btn sm line" data-act="allRecv">‹ 返回年份</button></div>';
+  h+='<div class="card pad0">'+arr.map(x=>
+    '<div class="it" data-act="stockYear" data-code="'+x.code+'" data-year="'+y+'"><div class="row"><div style="min-width:0">'+
+      '<div class="n" style="font-size:14px">'+x.name+'<span class="c">'+x.code+'</span></div>'+
+      '<div class="s num">'+x.n+' 笔 · 最近 '+x.last.slice(5)+'</div>'+
+    '</div><div class="r"><div class="v num">'+fm(x.amt,0)+'</div><div class="d muted">逐笔 ›</div></div></div></div>'
+  ).join('')+'</div>';
+  h+='<div class="card" style="margin-top:10px"><div class="row"><div class="small">'+y+' 年合计（'+ds.length+' 笔）</div>'+
+     '<div style="text-align:right"><div class="num" style="font-size:18px;font-weight:750;color:var(--primary-deep)">'+fm(all,0)+'</div></div></div></div>';
+  openSheet(y+' 年 · 各只已收', h, null);
+}
+function showStockYear(code, y){
+  const ds=divsOfYear(y).filter(d=>d.code===code).sort((a,b)=>String(b.payDate||b.exDate).localeCompare(String(a.payDate||a.exDate)));
+  const it=itemOf(code);
+  const all=ds.reduce((a,d)=>a+(d.net||0),0);
+  let h='<div class="btnrow" style="margin-bottom:10px"><button class="btn sm line" data-act="yearRecv" data-year="'+y+'">‹ 返回 '+y+' 年</button></div>';
+  if(!ds.length){
+    h+='<div class="card"><div class="empty"><b>这一年没有记录</b></div></div>';
+  }else{
+    h+='<div class="card pad0">'+ds.map(d=>{
+      const gross=(d.perShare||0)*(d.shares||0);
+      return '<div class="it" style="cursor:default"><div class="row"><div style="min-width:0">'+
+        '<div class="n" style="font-size:13.5px">'+String(d.payDate||d.exDate||'').slice(5)+
+          '<span class="c">每股 '+fm(d.perShare,4)+' 元</span></div>'+
+        '<div class="s num">× '+f0(d.shares)+' 股 = 毛 '+fm(gross,0)+(d.tax>0?' · 扣税 '+fm(gross-(d.net||0),0):' · 免税')+'</div>'+
+        '</div><div class="r"><div class="v num">'+fm(d.net,0)+'</div><div class="d muted">已到账</div></div></div></div>';
+    }).join('')+'</div>';
+  }
+  h+='<div class="card" style="margin-top:10px"><div class="row"><div class="small">'+y+' 年合计</div>'+
+     '<div style="text-align:right"><div class="num" style="font-size:18px;font-weight:750;color:var(--primary-deep)">'+fm(all,0)+'</div></div></div></div>';
+  openSheet((it?it.name:'')+' · '+y+' 年收息', h, null);
+}
+function showRecvDetail(){
+  const y=new Date().getFullYear();
+  const rows=S.items.map(it=>{
+    const recv=yearRecv(it.code).reduce((a,d)=>a+(d.net||0),0);
+    const lefts=yearLeft(it.code);
+    const left=lefts.reduce((a,p)=>a+p.amount,0);
+    const grossL=lefts.reduce((a,p)=>a+(p.gross||0),0);
+    return {it:it, recv:recv, left:left, grossL:grossL, n:lefts.length};
+  }).filter(r=>r.recv>0.5||r.n>0);
+  if(!rows.length){
+    openSheet(y+' 已收怎么办',
+      '<div class="empty"><b>还没有今年的数据</b>记几笔分红，或点「从东方财富拉取」，这里会分成「已收」和「剩下预估」</div>', null);
+    return;
+  }
+  rows.sort((a,b)=>(b.recv+b.left)-(a.recv+a.left));
+  const R=rows.reduce((a,r)=>a+r.recv,0), L=rows.reduce((a,r)=>a+r.left,0);
+  let h='<div class="note" style="margin-top:0"><b>已收</b>＝今年已经记进来的分红净额；<b>剩余预估</b>＝按派息月份推算今年还没到的那几笔（已扣红利税）。</div>';
+  h+='<div class="card pad0" style="margin-top:10px">'+rows.map(r=>
+    '<div class="it" data-act="recvStock" data-code="'+r.it.code+'"><div class="row"><div style="min-width:0">'+
+      '<div class="n" style="font-size:14px">'+r.it.name+'<span class="c">'+r.it.code+'</span></div>'+
+      '<div class="s num">已收 '+fm(r.recv,0)+' · 剩余 '+(r.n?fm(r.left,0)+'（'+r.n+' 笔）':'0')+'</div>'+
+    '</div><div class="r"><div class="v num">'+fm(r.recv+r.left,0)+'</div><div class="d muted">全年 ›</div></div></div></div>'
+  ).join('')+'</div>';
+  h+='<div class="card" style="margin-top:10px"><div class="row"><div class="small">全年合计</div>'+
+     '<div style="text-align:right"><div class="num" style="font-size:18px;font-weight:750;color:var(--primary-deep)">'+fm(R+L,0)+'</div>'+
+     '<div class="small">已收 '+fm(R,0)+' · 剩余 '+fm(L,0)+'</div></div></div></div>';
+  openSheet(y+' 收息明细', h, null);
+}
+function showStockRecv(code){
+  const y=new Date().getFullYear();
+  const it=itemOf(code); if(!it){ showRecvDetail(); return; }
+  const recs=yearRecv(code).slice().sort((a,b)=>String(b.payDate||b.exDate).localeCompare(String(a.payDate||a.exDate)));
+  const lefts=yearLeft(code);
+  const R=recs.reduce((a,d)=>a+(d.net||0),0), L=lefts.reduce((a,p)=>a+p.amount,0);
+  let h='<div class="btnrow" style="margin-bottom:10px"><button class="btn sm line" data-act="recvDetail">‹ 返回全部</button></div>';
+  if(recs.length){
+    h+='<div class="small" style="margin:2px 2px 6px">已收（'+recs.length+' 笔）　'+fm(R,0)+' 元</div>';
+    h+='<div class="card pad0">'+recs.map(d=>{
+      const date=String(d.payDate||d.exDate||'').slice(5);
+      const gross=(d.perShare||0)*(d.shares||0);
+      return '<div class="it" style="cursor:default"><div class="row"><div style="min-width:0">'+
+        '<div class="n" style="font-size:13.5px">'+date+'<span class="c">每股 '+fm(d.perShare,4)+' 元</span></div>'+
+        '<div class="s num">× '+f0(d.shares)+' 股 = 毛 '+fm(gross,0)+(d.tax>0?' · 扣税 '+fm(gross-(d.net||0),0):' · 免税')+'</div>'+
+        '</div><div class="r"><div class="v num">'+fm(d.net,0)+'</div><div class="d muted">已到账</div></div></div></div>';
+    }).join('')+'</div>';
+  }else{
+    h+='<div class="small" style="margin:2px 2px 6px">已收　今年还没有记录</div>';
+  }
+  if(lefts.length){
+    h+='<div class="small" style="margin:14px 2px 6px">剩下预估（'+lefts.length+' 笔）　'+fm(L,0)+' 元</div>';
+    h+='<div class="card pad0">'+lefts.map(e=>{
+      const b=taxBuckets(it, e.date), parts=[];
+      if(b.s>0) parts.push(f0(b.s)+' 股×20%');
+      if(b.m>0) parts.push(f0(b.m)+' 股×10%');
+      if(b.l>0) parts.push(f0(b.l)+' 股免税');
+      return '<div class="it" style="cursor:default"><div class="row"><div style="min-width:0">'+
+        '<div class="n" style="font-size:13.5px">'+ymd(e.date).slice(5)+'<span class="c">每 10 股派 '+fm(e.perShare*10,2)+' 元</span></div>'+
+        '<div class="s num">每股 '+fm(e.perShare,4)+' 元 × '+(e.perShare>0?f0((e.gross||0)/e.perShare):'—')+' 股 = 毛 '+fm(e.gross,0)+'</div>'+
+        '<div class="s" style="margin-top:2px">税档：'+(parts.join(' · ')||'—')+(e.gross-e.amount>0.5?' → 扣税 '+fm(e.gross-e.amount,0):' → 免税')+'</div>'+
+        '</div><div class="r"><div class="v num">'+fm(e.amount,0)+'</div><div class="d muted">预估到手</div></div></div></div>';
+    }).join('')+'</div>';
+  }else{
+    h+='<div class="small" style="margin:14px 2px 6px">剩下预估　今年没有更多派息（按历史月份推算）</div>';
+  }
+  h+='<div class="card" style="margin-top:12px"><div class="row"><div class="small">'+it.name+' '+y+' 全年</div>'+
+     '<div style="text-align:right"><div class="num" style="font-size:18px;font-weight:750;color:var(--primary-deep)">'+fm(R+L,0)+'</div>'+
+     '<div class="small">已收 '+fm(R,0)+' · 剩余 '+fm(L,0)+'</div></div></div></div>';
+  h+='<div class="note">「剩下预估」按该标的历史派息月份推算，不是公告值；实际以公司公告和你到账为准。</div>';
+  openSheet(it.name+' · '+y+' 收息', h, null);
+}
+function showEstDetail(){
+  const d=nextYearData();
+  if(!d.evs.length){
+    openSheet(d.ny+' 预估怎么算的',
+      '<div class="empty"><b>还估不出来</b>至少要有 1 笔分红记录（或点「从东方财富拉取」），才能按派息节奏推算</div>', null);
+    return;
+  }
+  const g={};
+  d.evs.forEach(e=>{ (g[e.code]=g[e.code]||{code:e.code,name:e.name,evs:[]}).evs.push(e); });
+  const arr=Object.keys(g).map(k=>g[k]);
+  arr.forEach(a=>{
+    a.gross=a.evs.reduce((x,e)=>x+e.gross,0);
+    a.net=a.evs.reduce((x,e)=>x+e.net,0);
+    a.tax=a.gross-a.net;
+  });
+  arr.sort((a,b)=>b.net-a.net);
+  const gross=arr.reduce((x,a)=>x+a.gross,0);
+  const net=arr.reduce((x,a)=>x+a.net,0);
+  let h='<div class="note" style="margin-top:0">按每只标的的历史派息间隔推算 '+d.ny+' 年的除权日，每股派息取最近一次，再按「派息日当天各批次的持有天数」扣红利税。<b>点任意一只可以看它的逐笔明细。</b></div>';
+  h+='<div class="card pad0" style="margin-top:10px">'+arr.map(a=>
+    '<div class="it" data-act="estStock" data-code="'+a.code+'">'+
+      '<div class="row"><div style="min-width:0">'+
+        '<div class="n" style="font-size:14px">'+a.name+'<span class="c">'+a.code+'</span></div>'+
+        '<div class="s num">'+a.evs.length+' 笔 · 毛 '+fm(a.gross,0)+(a.tax>0.5?(' · 扣税 '+fm(a.tax,0)):' · 免税')+'</div>'+
+      '</div>'+
+      '<div class="r"><div class="v num">'+fm(a.net,0)+'</div><div class="d muted">到手 ›</div></div></div></div>'
+  ).join('')+'</div>';
+  h+='<div class="card" style="margin-top:10px"><div class="row"><div class="small">全部合计（'+d.evs.length+' 笔 · '+arr.length+' 只）</div>'+
+     '<div style="text-align:right"><div class="num" style="font-size:18px;font-weight:750;color:var(--primary-deep)">'+fm(net,0)+'</div>'+
+     '<div class="small">毛 '+fm(gross,0)+' · 扣税 '+fm(gross-net,0)+'</div></div></div></div>';
+  h+='<div class="note">税率按 A 股红利税差别化：持股 ≤1 个月 20%、1 个月~1 年 10%、超 1 年免征（实际在卖出时补扣）。推算日期会随公司改派息节奏变化，不是公告值。</div>';
+  openSheet(d.ny+' 预估怎么算的', h, null);
+}
+function showStockEst(code){
+  const d=nextYearData();
+  const evs=d.evs.filter(e=>e.code===code);
+  if(!evs.length){ showEstDetail(); return; }
+  const name=evs[0].name;
+  const gross=evs.reduce((a,e)=>a+e.gross,0);
+  const net=evs.reduce((a,e)=>a+e.net,0);
+  let h='<div class="btnrow" style="margin-bottom:10px"><button class="btn sm line" data-act="estDetail">‹ 返回全部</button></div>';
+  h+='<div class="card pad0">'+evs.map(e=>{
+    const b=e.buckets, parts=[];
+    if(b.s>0) parts.push(f0(b.s)+' 股×20%');
+    if(b.m>0) parts.push(f0(b.m)+' 股×10%');
+    if(b.l>0) parts.push(f0(b.l)+' 股免税');
+    return '<div class="it" style="cursor:default">'+
+      '<div class="row"><div style="min-width:0">'+
+        '<div class="n" style="font-size:13.5px">'+ymd(e.date).slice(5)+
+          '<span class="c">每 10 股派 '+fm(e.per*10,2)+' 元</span></div>'+
+        '<div class="s num">每股 '+fm(e.per,4)+' 元 × '+(e.per>0?f0(e.gross/e.per):'—')+' 股 = 毛 '+fm(e.gross,0)+'</div>'+
+        '<div class="s" style="margin-top:2px">税档：'+(parts.join(' · ')||'—')+(e.tax>0.5?' → 扣税 '+fm(e.tax,0):' → 免税')+'</div>'+
+      '</div>'+
+      '<div class="r"><div class="v num">'+fm(e.net,0)+'</div><div class="d muted">到手</div></div></div></div>';
+  }).join('')+'</div>';
+  h+='<div class="card" style="margin-top:10px"><div class="row"><div class="small">'+name+' 合计（'+evs.length+' 笔）</div>'+
+     '<div style="text-align:right"><div class="num" style="font-size:18px;font-weight:750;color:var(--primary-deep)">'+fm(net,0)+'</div>'+
+     '<div class="small">毛 '+fm(gross,0)+' · 扣税 '+fm(gross-net,0)+'</div></div></div></div>';
+  h+='<div class="note">每股派息取该标的最近一次实际派息；日期按历史除权间隔推算，不是公告值。</div>';
+  openSheet(name+' · '+d.ny+' 预估', h, null);
+}
+/* ============ 导出日历（.ics）：派息日 + 计划加仓日 ============ */
+function icsEsc(t){
+  return String(t==null?'':t).replace(/\\/g,'\\\\').replace(/;/g,'\\;').replace(/,/g,'\\,').replace(/\r?\n/g,'\\n');
+}
+function icsFold(line){                     // RFC5545：每行不超过 75 字节
+  let out='', cur='', bytes=0;
+  for(const ch of line){
+    const b=new TextEncoder().encode(ch).length;
+    if(bytes+b>74){ out+=cur+'\r\n '; cur=''; bytes=0; }
+    cur+=ch; bytes+=b;
+  }
+  return out+cur;
+}
+function icsStamp(d){
+  const p=n=>String(n).padStart(2,'0');
+  return d.getUTCFullYear()+p(d.getUTCMonth()+1)+p(d.getUTCDate())+'T'+p(d.getUTCHours())+p(d.getUTCMinutes())+p(d.getUTCSeconds())+'Z';
+}
+function buildICS(){
+  const today=new Date(); today.setHours(0,0,0,0);
+  const end=new Date(today.getTime()+365*864e5);
+  const stamp=icsStamp(new Date());
+  const L=['BEGIN:VCALENDAR','VERSION:2.0','PRODID:-//Zangu//CN','CALSCALE:GREGORIAN','METHOD:PUBLISH',
+           'X-WR-CALNAME:'+icsEsc('攒股收息提醒')];
+  const dstr=d=>ymd(d).replace(/-/g,'');
+  let n=0;
+  S.items.forEach(it=>{
+    /* 派息日 */
+    forecast(it.code,end).forEach(p=>{
+      if(p.date<today||p.date>end) return;
+      const d=dstr(p.date);
+      L.push('BEGIN:VEVENT',
+        'UID:'+it.code+'-div-'+d+'@zangu',
+        'DTSTAMP:'+stamp,
+        'DTSTART;VALUE=DATE:'+d,
+        'SUMMARY:'+icsEsc(it.name+' 预计派息 '+fm(p.amount,0)+' 元'),
+        'DESCRIPTION:'+icsEsc('每股 '+fm(p.perShare,4)+' 元 × '+f0(it.shares)+' 股，税后约 '+fm(p.amount,0)+' 元。按历史派息月份推算，非公告值。'),
+        'TRANSP:TRANSPARENT',
+        'BEGIN:VALARM','TRIGGER:-PT15H','ACTION:DISPLAY','DESCRIPTION:'+icsEsc(it.name+' 派息提醒'),'END:VALARM',
+        'END:VEVENT');
+      n++;
+    });
+    /* 计划加仓日（每 N 个月一次，未来一年内最多 12 次） */
+    const every=Math.min(12,Math.max(1,+it.planEvery||1));
+    if(it.add>0 && it.target>it.shares){
+      const last=itemOf(it.code)==null?0:0;
+      let d=new Date(today.getFullYear(),today.getMonth()+every,today.getDate());
+      let k=0;
+      while(d<=end && k<12){
+        const ds=dstr(d);
+        L.push('BEGIN:VEVENT',
+          'UID:'+it.code+'-buy-'+ds+'@zangu',
+          'DTSTAMP:'+stamp,
+          'DTSTART;VALUE=DATE:'+ds,
+          'SUMMARY:'+icsEsc(it.name+' 计划加仓 '+f0(it.add)+' 股'),
+          'DESCRIPTION:'+icsEsc('按计划每 '+every+' 个月加仓 '+f0(it.add)+' 股；还差 '+f0(Math.max(0,it.target-it.shares))+' 股到目标。买完记得回账本用「记录加仓」填真实成交价。'),
+          'TRANSP:TRANSPARENT',
+          'BEGIN:VALARM','TRIGGER:-PT15H','ACTION:DISPLAY','DESCRIPTION:'+icsEsc(it.name+' 加仓提醒'),'END:VALARM',
+          'END:VEVENT');
+        n++;
+        d=new Date(d.getFullYear(),d.getMonth()+every,d.getDate());
+        k++;
+      }
+    }
+  });
+  L.push('END:VCALENDAR');
+  return {text:L.map(icsFold).join('\r\n')+'\r\n', count:n};
+}
+function exportICS(){
+  if(!S.items.length){ toast('还没有持仓'); return; }
+  const r=buildICS();
+  if(!r.count){ toast('没有可提醒的事项'); return; }
+  const blob=new Blob([r.text],{type:'text/calendar;charset=utf-8'});
+  const url=URL.createObjectURL(blob);
+  const a=document.createElement('a');
+  a.href=url; a.download='攒股收息提醒.ics';
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(()=>URL.revokeObjectURL(url),4000);
+  toast('已生成 '+r.count+' 条提醒，用日历打开导入');
+}
+function viewDivs(){
+  const T=totals();
+  const rows=S.divs.slice().sort((a,b)=>String(b.payDate||b.exDate).localeCompare(String(a.payDate||a.exDate)));
+  let h='';
+  /* 明年预估：把派息节奏推到明年年底，只取落在明年的那几笔 */
+  const yNow=new Date().getFullYear(), ny=yNow+1;
+  const nyStart=new Date(ny,0,1), nyEnd=new Date(ny,11,31,23,59,59);
+  const costAll=S.items.reduce((a,i)=>a+(+i.cost||0)*(+i.shares||0),0);
+  let nyTotal=0, nyCount=0;
+  S.items.forEach(it=>{
+    forecast(it.code, nyEnd).forEach(p=>{ if(p.date>=nyStart && p.date<=nyEnd){ nyTotal+=p.amount; nyCount++; } });
+  });
+  h+='<div class="grid3" style="margin-bottom:8px">'+
+      '<div class="kpi" data-act="recvDetail" style="cursor:pointer"><div class="t" style="white-space:nowrap">'+yNow+'已收<span style="color:var(--primary);font-size:10px"> ›</span></div><div class="v num">'+fm(T.yearPaid,0)+'</div></div>'+
+      '<div class="kpi" data-act="estDetail" style="cursor:pointer"><div class="t" style="white-space:nowrap">'+ny+'预估<span style="color:var(--primary);font-size:10px"> ›</span></div>'+
+        '<div class="v num" style="color:var(--primary-deep);white-space:nowrap;font-size:17.5px">'+(nyCount?fm(nyTotal,0):'—')+
+          (nyCount&&costAll>0?'<span style="font-size:10px;font-weight:600;color:var(--sub)">（'+fp(nyTotal/costAll,1)+'）</span>':'')+
+        '</div></div>'+
+      '<div class="kpi" data-act="allRecv" style="cursor:pointer"><div class="t" style="white-space:nowrap">累计已收<span style="color:var(--primary);font-size:10px"> ›</span></div><div class="v num">'+fm(T.allPaid,0)+'</div></div>'+
+     '</div>'+
+     '';
+  h+='<div class="btnrow" style="margin-bottom:12px">'+
+      '<button class="btn sm" data-act="addDiv">＋ 记一笔分红</button>'+
+      '<button class="btn sm line" data-act="pullAll">从东方财富拉取</button></div>';
+
+  /* 收息日历：年份可选，范围从「最早持仓年份」到今年 */
+  const yCur=new Date().getFullYear();
+  const yMin=yearsFromStart().length?yearsFromStart()[yearsFromStart().length-1]:yCur;
+  const calY=Math.min(yCur,Math.max(yMin,+S.cfg.calYear||yCur));
+  const series=[];
+  for(let m=0;m<12;m++){ const k=calY+'-'+pad(m+1);
+    series.push({label:(m+1)+'月',value:S.divs.filter(d=>String(d.payDate||d.exDate||'').slice(0,7)===k).reduce((a,d)=>a+(d.net||0),0),key:k});
+  }
+  const canPrev=calY>yMin, canNext=calY<yCur;
+  h+='<div class="sec-head"><h2>'+calY+' 年收息日历</h2><span class="small">合计 '+fm(series.reduce((a,s)=>a+s.value,0),0)+' 元</span></div>';
+  h+='<div class="card">'+
+      '<div class="row" style="margin-bottom:8px">'+
+        '<button class="btn sm line" data-act="calYear" data-step="-1"'+(canPrev?'':' disabled style="opacity:.35"')+'>‹ 上一年</button>'+
+        '<div style="font-size:12.5px;color:var(--sub)">'+calY+' 年'+(calY===yCur?' · 今年':'')+'</div>'+
+        '<button class="btn sm line" data-act="calYear" data-step="1"'+(canNext?'':' disabled style="opacity:.35"')+'>下一年 ›</button>'+
+      '</div>'+
+      barChart(series)+'</div>';
+
+  h+='<div class="sec-head"><h2>分红明细</h2><span class="small">共 '+S.divs.length+' 笔</span></div>';
+  if(!rows.length){
+    h+='<div class="card"><div class="empty"><b>还没有分红记录</b>点上面的「从东方财富拉取」，一次把所有历史派息拉下来，勾选即入账</div></div>';
+  }else{
+    h+='<div class="card pad0">'+rows.map(d=>
+      '<div class="it" data-act="editDiv" data-id="'+d.id+'"><div class="row">'+
+        '<div style="min-width:0"><div class="n" style="font-size:14px">'+(d.name||(itemOf(d.code)||{}).name||d.code)+
+          '<span class="c">'+(d.payDate||d.exDate||'')+'</span></div>'+
+          '<div class="s num">每股 '+fm(d.perShare,4)+' × '+f0(d.shares)+' 股'+(d.tax?' · 税 '+d.tax+'%':'')+'</div></div>'+
+        '<div class="r"><div class="v num">'+fm(d.net,2)+'</div>'+
+          (d.tax?'<div class="d muted num">税前 '+fm(d.perShare*d.shares,0)+'</div>':'<div class="d muted">净额</div>')+'</div>'+
+      '</div></div>').join('')+'</div>';
+  }
+  h+='<div class="note" style="margin:12px 4px">红利税规则（A 股）：持股 1 个月内 20%、1 个月至 1 年 10%、超 1 年免征，卖出时才补扣。这里的税在录入时按你填的比例扣减。</div>';
+  return h;
+}
+
+/* ===================== 视图：攒股 ===================== */
+/* 攒股节奏文案 */
+function planText(it){
+  if(!(it.add>0)) return '';
+  const n=Math.min(12,Math.max(1,+it.planEvery||1));
+  if(n===1) return '每月 '+f0(it.add)+' 股';
+  if(n===12) return '每年 '+f0(it.add)+' 股';
+  return '每 '+n+' 个月 '+f0(it.add)+' 股';
+}
+/* 每只自己的加仓条件（现价股息率阈值） */
+/* 把手：三道横杠，长按即进入拖动 */
+const MV_GRIP='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M8 8h8"/><path d="M8 12h8"/><path d="M8 16h8"/></svg>';
+function yieldRow(o, r, isWatch){
+  const th=+o.addYield||0;
+  const mv='<div class="mv" data-grip="1" data-code="'+o.code+'" aria-label="按住拖动排序">'+MV_GRIP+'</div>';
+  const now=(r.yPrice!=null)?r.yPrice*100:null;
+  const hit=th>0 && now!=null && now>=th;
+  const right = th>0
+    ? ('<div class="v num" style="color:'+(hit?'var(--primary-deep)':'var(--ink-2)')+'">≥ '+String(th).replace(/\.0$/,'')+'%</div>'+
+       '<div class="d" style="color:'+(hit?'var(--primary)':'var(--sub)')+';font-weight:600">'+(hit?'已达标 ›':'修改 ›')+'</div>')
+    : '<div class="d muted">设置 ›</div>';
+  /* 加仓价 = 每股年派息 ÷ 阈值：价格跌到这里，股息率才够 */
+  let buyPrice='—', gap='';
+  if(th>0 && r.dps>0) buyPrice=fm(r.dps/(th/100),3);
+  if(th>0 && r.dps>0 && r.price>0){
+    const g=(r.dps/(th/100))/r.price-1;          // 距离加仓价还差多少（负=还要跌）
+    gap = g>=0 ? ('已低于加仓价 '+fp(Math.abs(g),1)) : ('还需下跌 '+fp(Math.abs(g),1));
+  }
+  return '<div class="it" data-act="setYield" data-code="'+o.code+'"'+(isWatch?' data-watch="1"':'')+'>'+
+    '<div class="row"><div style="min-width:0">'+
+      '<div class="n" style="font-size:13.5px">'+o.name+(isWatch?'<span class="tag gold">观望</span>':'')+'<span class="c">'+o.code+'</span></div>'+
+      '<div class="s num">现价 '+(r.price>0?fm(r.price,3):'—')+' · 现价股息率 '+((now!=null&&r.dps>0)?fp(now/100):'—')+'</div>'+
+      '<div class="s num" style="margin-top:2px">加仓价 '+buyPrice+(gap?' · '+gap:'')+'</div>'+
+    '</div><div class="r">'+right+'</div>'+mv+'</div></div>';
+}
+/* 阈值区顺序：持仓 + 观望合在一起排，手动顺序存 S.cfg.yieldOrder；没排过的按原顺序接在后面 */
+function yieldOrdered(){
+  const all=S.items.map(it=>({o:it,watch:false})).concat(watchList().map(w=>({o:w,watch:true})));
+  const ord=S.cfg.yieldOrder||[];
+  return all.map((e,i)=>({e:e,i:i,k:ord.indexOf(e.o.code)}))
+    .sort((a,b)=>{ const ka=a.k<0?1e9:a.k, kb=b.k<0?1e9:b.k; return ka!==kb?ka-kb:a.i-b.i; })
+    .map(x=>x.e);
+}
+/* ===================== 拖动排序（按住 0.1 秒触发） ===================== */
+/* 参考移动端拖拽排序的通用做法：
+   - touchmove 必须 passive:false，否则 preventDefault 无效、页面会跟着滚
+   - 拖动元素脱离文档流（position:fixed）跟手，原位插等高占位，列表才不会塌陷
+   - 用 transform 跟手（GPU），不用 top/left
+   - 位移小于阈值当点击，区分「拖动」和「点开改阈值」 */
+const HOLD_MS=100, MOVE_TOL=6;
+let DRAG=null, DRAG_BLOCK=0;
+
+function yieldCard(){ return $('#yieldCard'); }
+function dragRows(){
+  const c=yieldCard(); return c?Array.from(c.querySelectorAll('.it')):[];
+}
+function commitOrder(){
+  const codes=dragRows().map(el=>el.dataset.code).filter(Boolean);
+  if(!codes.length) return;
+  S.cfg.yieldOrder=codes;
+  save();
+}
+function startHold(el, x, y){
+  DRAG={el:el, x0:x, y0:y, moved:false, active:false};
+  DRAG.timer=setTimeout(()=>{
+    if(!DRAG || DRAG.moved) return;
+    const el2=DRAG.el;
+    const r=el2.getBoundingClientRect();
+    DRAG.rect=r; DRAG.h=el2.offsetHeight;
+    DRAG.active=true;
+    DRAG_BLOCK=Date.now()+900;                 /* 吞掉手指抬起产生的 click */
+    /* 原位占位，防止列表塌陷 */
+    const ph=document.createElement('div');
+    ph.className='it drag-ph';
+    ph.style.height=DRAG.h+'px';
+    el2.parentNode.insertBefore(ph, el2);
+    DRAG.ph=ph;
+    /* 原件改成固定定位，跟手 */
+    el2.classList.add('drag-on');
+    el2.style.position='fixed';
+    el2.style.left=r.left+'px';
+    el2.style.top=r.top+'px';
+    el2.style.width=r.width+'px';
+    el2.style.margin='0';
+    el2.style.transform='translateY(0px)';
+    if(navigator.vibrate) try{ navigator.vibrate(10); }catch(e){}
+  }, HOLD_MS);
+}
+function onGripTouchStart(e){
+  const grip=e.target.closest('[data-grip]'); if(!grip) return;
+  const el=grip.closest('.it'); if(!el) return;
+  const t=e.touches[0];
+  startHold(el, t.clientX, t.clientY);
+}
+function onGripTouchMove(e){
+  if(!DRAG) return;
+  const t=e.touches[0];
+  const dy=t.clientY-DRAG.y0, dx=t.clientX-DRAG.x0;
+  if(!DRAG.active){
+    /* 还没长按就滑走 → 交还给页面滚动 */
+    if(Math.abs(dy)>MOVE_TOL || Math.abs(dx)>MOVE_TOL){ DRAG.moved=true; clearTimeout(DRAG.timer); DRAG=null; }
+    return;
+  }
+  e.preventDefault();
+  DRAG.el.style.transform='translateY('+dy+'px)';
+  /* 用占位块判断落点：手指越过某行中线就把占位挪到它前面 */
+  const ph=DRAG.ph, el=DRAG.el;
+  const others=dragRows().filter(r=>r!==el);
+  let target=null;
+  for(const r of others){
+    const rc=r.getBoundingClientRect();
+    if(t.clientY < rc.top+rc.height/2){ target=r; break; }
+  }
+  if(target){
+    if(ph.nextElementSibling!==target) ph.parentNode.insertBefore(ph,target);
+  }else{
+    const last=others[others.length-1];
+    if(last && last.nextElementSibling!==ph) ph.parentNode.insertBefore(ph,last.nextElementSibling);
+  }
+}
+function onGripTouchEnd(e){
+  if(!DRAG) return;
+  if(!DRAG.active){ clearTimeout(DRAG.timer); DRAG=null; return; }
+  e.preventDefault();
+  finishDrag();
+}
+/* 收尾：把原件放回占位处，清掉临时样式，落定顺序 */
+function finishDrag(){
+  const d=DRAG; if(!d) return;
+  DRAG=null; DRAG_BLOCK=Date.now()+600;
+  clearTimeout(d.timer);
+  const el=d.el, ph=d.ph;
+  if(ph && ph.parentNode){
+    el.classList.remove('drag-on');
+    el.style.position=''; el.style.left=''; el.style.top=''; el.style.width='';
+    el.style.margin=''; el.style.transform='';
+    ph.parentNode.insertBefore(el, ph);
+    ph.remove();
+  }else{
+    el.classList.remove('drag-on');
+    el.style.cssText='';
+  }
+  commitOrder();
+  render(false);
+}
+function bindDrag(){
+  const box=yieldCard();
+  if(!box || box._dragBound) return;
+  box._dragBound=true;
+  box.addEventListener('touchstart', onGripTouchStart, {passive:true});
+  box.addEventListener('touchmove', onGripTouchMove, {passive:false});
+  box.addEventListener('touchend', onGripTouchEnd, {passive:false});
+  box.addEventListener('touchcancel', ()=>{
+    if(DRAG){ clearTimeout(DRAG.timer); if(DRAG.active) finishDrag(); else DRAG=null; }
+  });
+}
+function yieldSection(){
+  const wl=watchList();
+  if(!S.items.length && !wl.length){
+    return '<div class="sec-head"><h2>每只的买入阈值</h2>'+
+      '<button class="btn sm line" data-act="addWatch">＋ 添加</button></div>'+
+      '<div class="card" id="yieldCard"><div class="empty"><b>还没有盯的标的</b>持仓会自动出现在这里；还没买的可以点右上角「＋ 添加」加进来盯阈值</div></div>';
+  }
+  const list=yieldOrdered();
+  const rows=list.map((e,i)=>yieldRow(e.o, e.watch?watchStats(e.o):stats(e.o), e.watch, i, list.length)).join('');
+  return '<div class="sec-head"><h2>每只的买入阈值</h2>'+
+    '<button class="btn sm line" data-act="addWatch">＋ 添加</button></div>'+
+    '<div class="card pad0" id="yieldCard">'+rows+'</div>';
+}
+function setYield(code, isWatch){
+  const it=isWatch?watchOf(code):itemOf(code); if(!it) return;
+  const r=isWatch?watchStats(it):stats(it);
+  openSheet('买入阈值 · '+it.name,
+    '<div class="f"><label>股息率不低于（%）</label><input id="yTh" type="number" inputmode="decimal" step="0.1" value="'+(it.addYield||'')+'" placeholder="例如 5.5">'+
+    '<div class="hint">现价股息率（每股年派息 ÷ 现价）达到这个值，就在页面顶部提示「'+it.name+' 达到加仓条件」。填 0 或留空关闭这只的提醒。</div></div>'+
+    '<div class="note">当前：现价 '+fm(r.price,3)+'，每股年派息 '+fm(r.dps,4)+'，现价股息率 '+fp(r.yPrice)+
+      (isWatch?'':'；成本股息率 '+fp(r.yCost))+'。'+
+      ((+it.addYield>0&&r.dps>0)?'<br>按现在的阈值，加仓价≈'+fm(r.dps/((+it.addYield)/100),3)+'（跌到这个价，股息率才够）。':'')+'</div>'+
+      (isWatch?'<div class="note" style="margin-top:8px">这只还在观望，没进持仓。真买入后去「持仓」页添加即可，添加后自动从这里消失。</div>':''),
+    ()=>{ it.addYield=Math.max(0,num('yTh')||0); save(); closeSheet(); render(false); toast(it.addYield>0?('已设为 ≥'+String(it.addYield).replace(/\.0$/,'')+'%'):'已关闭这只的提醒'); },'保存');
+  if(isWatch){
+    const del=document.createElement('button');
+    del.className='btn danger block'; del.style.marginTop='6px';
+    del.textContent='从观望里移除';
+    del.dataset.act='delWatch'; del.dataset.code=it.code;
+    $('#sheetBody').appendChild(del);
+  }
+}
+/* ===================== 基金 / ETF 分红（兜底） ===================== */
+/* 东财 RPT_SHAREBONUS_DET 只覆盖股票，ETF 查不到；天天基金这个接口返回的是 JS 赋值，
+   走 <script> 注入不受跨域限制（实测 fetch 会被拦）。数据按基金代码排序，用二分翻页定位。 */
+function fundDivPage(page, year){
+  return new Promise((resolve,reject)=>{
+    const s=document.createElement('script');
+    let done=false;
+    const timer=setTimeout(()=>{ if(!done){ done=true; s.remove(); reject(new Error('基金分红超时')); } },9000);
+    s.src='https://fund.eastmoney.com/Data/funddataIndex_Interface.aspx?dt=8&page='+page+
+      '&rank=BZDM&sort=asc&gs=&ftype=&year='+(year||'')+'&_='+Date.now();
+    s.onload=()=>{
+      if(done) return; done=true; clearTimeout(timer); s.remove();
+      const d=window.jjfh_data, pi=window.pageinfo;
+      resolve({rows:Array.isArray(d)?d:[], total:(pi&&+pi[0])||0});
+    };
+    s.onerror=()=>{ if(done) return; done=true; clearTimeout(timer); s.remove(); reject(new Error('基金分红源不可用')); };
+    document.head.appendChild(s);
+  });
+}
+async function fetchFundDivs(code){
+  const y=String(new Date().getFullYear());
+  const out=[];
+  /* 只取今年和去年：股息率按近 12 个月算，跨年那笔要算进来 */
+  for(const year of [y, String(+y-1)]){
+    let lo=1, hi=0, steps=0;
+    try{ const first=await fundDivPage(1,year); hi=first.total; }catch(e){ continue; }
+    while(lo<=hi && steps<12){
+      steps++;
+      const mid=Math.floor((lo+hi)/2);
+      let pg; try{ pg=await fundDivPage(mid,year); }catch(e){ break; }
+      const rows=pg.rows; if(!rows.length){ hi=mid-1; continue; }
+      const hit=rows.filter(r=>r[0]===code);
+      if(hit.length){
+        out.push.apply(out, hit.map(r=>({exDate:String(r[3]||r[2]||'').slice(0,10), perShare:+r[4]||0})));
+        break;
+      }
+      if(rows[0][0]>code) hi=mid-1; else lo=mid+1;
+    }
+  }
+  return out.filter(r=>r.exDate && r.perShare>0);
+}
+/* 拉派息史：先股票接口，空了再试基金接口 */
+async function fetchDivsAny(code){
+  let rows=[];
+  try{ rows=await fetchDivs(code); }catch(e){ rows=[]; }
+  if(!rows.length){
+    try{ rows=await fetchFundDivs(code); }catch(e){ rows=[]; }
+  }
+  return rows;
+}
+
+/* 观望股启动时补拉派息史（只补没拉过的，避免每次打开都打接口） */
+async function watchDivSync(){
+  try{
+    if(!navigator.onLine) return;
+    const list=watchList().filter(w=>/^\d{6}$/.test(String(w.code)));
+    if(!list.length) return;
+    let ch=false;
+    for(const w of list){
+      if(histOf(w.code).length) continue;          // 已有派息史，跳过
+      let rows=[];
+      try{ rows=await fetchDivsAny(w.code); }catch(e){ continue; }
+      if(rows.length){ recordHist(w.code,rows); ch=true; }
+    }
+    if(ch){ save(); render(false); }
+  }catch(e){}
+}
+
+/* 批量拉行情：一次请求拿多只（候选列表补现价用） */
+async function quoteBatch(list){
+  if(!list.length) return;
+  let ok=false;
+  try{
+    const secids=list.map(i=>(i.market===1?'1':'0')+'.'+i.code).join(',');
+    const j=await quoteJSON('/api/qt/ulist.np/get?fltt=2&secids='+secids+
+      '&fields=f2,f3,f4,f12,f13,f14,f18,f124&_='+Date.now());
+    const diff=(j&&j.data&&j.data.diff)||[];
+    if(diff.length){
+      diff.forEach(d=>{ if(applyQuote(d.f12,d.f2,d.f18,d.f3,d.f14,d.f124)) ok=true; });
+    }
+  }catch(e){ ok=false; }
+  if(!ok){                                  /* 东财不通走腾讯脚本注入 */
+    try{ await qtQuote(list); readQt(list); }catch(e2){}
+  }
+  list.forEach(x=>{ const q=qOf(x.code); x.price=(q&&q.price>0)?q.price:0; });
+}
+
+/* ===================== 观望股：搜索补全 ===================== */
+/* 腾讯 smartbox：返回的是 JS 变量赋值（v_hint="sh~601318~中国平安~zgpa~GP-A^..."），
+   走 <script> 注入，不受 CORS 限制；东财 searchapi 在浏览器里会被跨域拦掉（实测 Failed to fetch） */
+function smartbox(q){
+  return new Promise((resolve,reject)=>{
+    const s=document.createElement('script');
+    let done=false;
+    const timer=setTimeout(()=>{ if(!done){ done=true; s.remove(); reject(new Error('搜索超时')); } },8000);
+    s.src='https://smartbox.gtimg.cn/s3/?v=2&q='+encodeURIComponent(q)+'&t=all&_='+Date.now();
+    s.onload=()=>{ if(done) return; done=true; clearTimeout(timer); s.remove(); resolve(parseHint(window.v_hint)); };
+    s.onerror=()=>{ if(done) return; done=true; clearTimeout(timer); s.remove(); reject(new Error('搜索源不可用')); };
+    document.head.appendChild(s);
+  });
+}
+function parseHint(raw){
+  if(typeof raw!=='string' || !raw) return [];
+  const dec=t=>t.replace(/\\u([0-9a-fA-F]{4})/g,(m,h)=>String.fromCharCode(parseInt(h,16)));
+  return raw.split('^').map(x=>x.split('~')).filter(f=>f.length>=5)
+    .map(f=>({market:f[0]==='sh'?1:0, code:f[1], name:dec(f[2]), py:f[3], type:f[4]}))
+    .filter(x=>/^\d{6}$/.test(x.code))                                   // 只要 A 股 / 场内基金
+    .filter(x=>['GP-A','ETF','LOF','FJ','GP'].indexOf(x.type)>=0)
+    .slice(0,8);
+}
+const TYPE_LABEL={ 'GP-A':'股票','ETF':'ETF','LOF':'LOF','FJ':'REIT','GP':'股票' };
+/* 观望多选状态：候选列表 / 已选清单 */
+let WATCH_SUG=[], WATCH_SEL=[], WATCH_SEQ=0;
+function sugRowHtml(x,i){
+  const on=WATCH_SEL.some(s=>s.code===x.code);
+  const y=(x.price>0&&x.dps>0)?x.dps/x.price:null;
+  const line = x.loading
+    ? '现价 '+(x.price>0?fm(x.price,3):'…')+' · 股息率 …'
+    : '现价 '+(x.price>0?fm(x.price,3):'—')+' · 股息率 '+(y!=null?'<b>'+fp(y)+'</b>':'—');
+  return '<div class="sg'+(on?' on':'')+'" data-act="pickWatch" data-i="'+i+'">'+
+    '<span class="ck'+(on?' on':'')+'">'+(on?'✓':'')+'</span>'+
+    '<div class="sgm"><b>'+x.name+'</b><span class="c">'+x.code+'</span>'+
+    '<div class="s num">'+line+'</div></div>'+
+    '<span class="ty">'+(TYPE_LABEL[x.type]||x.type)+'</span></div>';
+}
+function drawSug(){
+  const sug=$('#wSug'); if(!sug) return;
+  if(!WATCH_SUG.length){ sug.innerHTML=''; return; }
+  sug.innerHTML='<div class="sug">'+WATCH_SUG.map(sugRowHtml).join('')+'</div>';
+}
+function drawSel(){
+  const el=$('#wSel'); if(!el) return;
+  if(!WATCH_SEL.length){ el.innerHTML=''; return; }
+  el.innerHTML='<div class="selbox"><div class="hd">已选 '+WATCH_SEL.length+' 只</div>'+
+    WATCH_SEL.map((w,i)=>{
+      const y=(w.price>0&&w.dps>0)?w.dps/w.price:null;
+      return '<div class="sl"><div style="min-width:0"><b>'+w.name+'</b><span class="c">'+w.code+'</span>'+
+        '<div class="s num">现价 '+(w.price>0?fm(w.price,3):'—')+' · 股息率 '+(y!=null?fp(y):'—')+'</div></div>'+
+        '<span class="x" data-act="unpickWatch" data-i="'+i+'">移除</span></div>';
+    }).join('')+'</div>';
+}
+/* 候选补数据：先批量拉现价，再逐只拉派息史（派息史只能单只拉） */
+async function enrichSug(list, my){
+  await quoteBatch(list);
+  if(my!==WATCH_SEQ || !$('#wSug')) return;
+  drawSug();
+  for(const x of list){
+    if(my!==WATCH_SEQ || !$('#wSug')) return;
+    try{ const rows=await fetchDivsAny(x.code); if(rows.length) recordHist(x.code,rows); }catch(e){}
+    x.dps=annualDps(x.code); x.loading=false;
+    /* 已选中的同步更新一份 */
+    const sel=WATCH_SEL.find(s=>s.code===x.code);
+    if(sel){ sel.price=x.price; sel.dps=x.dps; }
+    drawSug(); drawSel();
+  }
+  save();
+}
+function addWatch(){
+  WATCH_SUG=[]; WATCH_SEL=[]; WATCH_SEQ=0;
+  openSheet('添加观望股',
+    '<div class="f"><label>名称或代码</label><input id="wQ" autocomplete="off" placeholder="如：长江电力 / 600900 / cjdl">'+
+    '<div class="hint">输入名称、6 位代码或拼音首字母，从下拉里<b>勾选</b>要盯的（可多选），现价和股息率自动补全。</div></div>'+
+    '<div id="wSug"></div>'+
+    '<div id="wSel"></div>'+
+    '<div class="f" style="margin-top:4px"><label>或者直接填 6 位代码</label>'+
+      '<div style="display:flex;gap:8px"><input id="wManual" inputmode="numeric" placeholder="600900" style="flex:1">'+
+      '<button class="btn sm line" data-act="addWatchManual" style="flex:none">加入已选</button></div></div>'+
+    '<div class="f"><label>股息率不低于（%）</label><input id="wTh" type="number" inputmode="decimal" step="0.1" placeholder="例如 5.5">'+
+    '<div class="hint">对<b>已选的全部</b>生效：现价股息率达到这个值就在页面顶部提示。留空可稍后逐只设置。</div></div>',
+    ()=>{
+      if(!WATCH_SEL.length){ toast('先勾选至少一只'); return false; }
+      const th=Math.max(0,num('wTh')||0);
+      let n=0;
+      WATCH_SEL.forEach(w=>{
+        if(itemOf(w.code)||watchOf(w.code)) return;
+        S.watch.push({id:uid(),code:w.code,market:w.market,name:w.name,addYield:th,note:'',price:null});
+        n++;
+      });
+      if(!n){ toast('选中的都已经在持仓或观望里了'); return false; }
+      S.cfg.demo=false;
+      WATCH_SUG=[]; WATCH_SEL=[];
+      save(); closeSheet(); render(false);
+      toast('已加入观望 '+n+' 只');
+    }, WATCH_SEL.length?'加入观望':'加入观望');
+  const q=$('#wQ'), sug=$('#wSug');
+  let timer=null;
+  const run=async()=>{
+    const kw=q.value.trim();
+    if(!kw){ WATCH_SUG=[]; WATCH_SEQ++; drawSug(); return; }
+    const my=++WATCH_SEQ;
+    sug.innerHTML='<div class="note" style="margin:-4px 4px 10px">搜索中…</div>';
+    let list=[];
+    try{ list=await smartbox(kw); }catch(e){ list=[]; }
+    if(my!==WATCH_SEQ) return;                        // 已有更新的输入，丢弃这次结果
+    if(!list.length){
+      WATCH_SUG=[];
+      sug.innerHTML='<div class="note" style="margin:-4px 4px 10px">没找到匹配的 A 股 / ETF，可以直接填 6 位代码</div>';
+      return;
+    }
+    WATCH_SUG=list.map(x=>Object.assign({},x,{price:0,dps:0,loading:true}));
+    drawSug();
+    enrichSug(WATCH_SUG, my);
+  };
+  q.addEventListener('input',()=>{ clearTimeout(timer); timer=setTimeout(run,280); });
+}
+/* 勾选 / 取消勾选候选 */
+function pickWatch(i){
+  const x=WATCH_SUG[i]; if(!x) return;
+  const k=WATCH_SEL.findIndex(s=>s.code===x.code);
+  if(k>=0) WATCH_SEL.splice(k,1);
+  else WATCH_SEL.push({code:x.code,market:x.market,name:x.name,price:x.price,dps:x.dps});
+  drawSug(); drawSel();
+  const ok=$('#sheetOk'); if(ok) ok.textContent='加入观望'+(WATCH_SEL.length?'（'+WATCH_SEL.length+'）':'');
+}
+/* 手动填代码加入已选 */
+async function addWatchManual(){
+  const el=$('#wManual'); if(!el) return;
+  const code=el.value.trim();
+  if(!/^\d{6}$/.test(code)){ toast('填 6 位证券代码'); return; }
+  if(itemOf(code)){ toast('这只已经在持仓里了'); return; }
+  if(watchOf(code)){ toast('这只已经在观望里了'); return; }
+  if(WATCH_SEL.some(s=>s.code===code)){ toast('这只已经在已选里了'); return; }
+  el.value='';
+  const w={code:code,market:guessMarket(code),name:code,price:0,dps:0,loading:true};
+  WATCH_SEL.push(w); drawSel();
+  const ok=$('#sheetOk'); if(ok) ok.textContent='加入观望（'+WATCH_SEL.length+'）';
+  /* 补名称 + 现价 + 派息史 */
+  try{
+    const j=await quoteJSON('/api/qt/stock/get?fltt=2&secid='+w.market+'.'+code+'&fields=f43,f57,f58,f60');
+    const d=j&&j.data;
+    if(d){ if(d.f58) w.name=d.f58; if(d.f43>0){ applyQuote(code,d.f43,d.f60,null,d.f58,null); w.price=d.f43; } }
+  }catch(e){
+    try{ await qtQuote([{code:code,market:w.market}]); readQt([{code:code,market:w.market}]);
+         const q=qOf(code); if(q&&q.price>0) w.price=q.price; }catch(e2){}
+  }
+  try{ const rows=await fetchDivsAny(code); if(rows.length) recordHist(code,rows); }catch(e){}
+  w.dps=annualDps(code); w.loading=false;
+  save(); drawSel();
+}
+function delWatch(code){
+  const w=watchOf(code); if(!w) return;
+  if(!confirm('把「'+w.name+'」从观望里移除？')) return;
+  S.watch=(S.watch||[]).filter(x=>x.code!==code);
+  save(); closeSheet(); render(false); toast('已移除');
+}
+function viewPlan(){
+  const T=totals();
+  const avgYield = T.mv>0 ? T.annIncome/T.mv : null;                 // 税前（口径标签用）
+  const avgYieldNet = T.mv>0 ? (T.annIncomeNet||0)/T.mv : null;      // 税后
+  const need = (S.cfg.monthGoal>0&&avgYieldNet>0) ? (S.cfg.monthGoal*12)/avgYieldNet : null;
+  let h='';
+  h+='<div class="card">'+
+      '<div class="row"><div><div class="small">月收息目标</div>'+
+        '<div class="v num" style="font-size:20px;font-weight:660">'+(S.cfg.monthGoal>0?fm(S.cfg.monthGoal,0):'未设置')+'<span class="u"> 元/月</span></div></div>'+
+        '<button class="btn sm line" data-act="editGoal">设置</button></div>'+
+      '<div class="hr"></div>'+
+      '<div class="grid2">'+
+        kpiBox('当前月均收息', fm((T.annIncomeNet||0)/12,0)+' 元', '税后')+
+        kpiBox('组合现价股息率', fp(avgYield))+
+        kpiBox('达成目标需本金', need!=null?yuan(need):'—')+
+        kpiBox('还差本金', need!=null?yuan(Math.max(0,need-T.mv)):'—')+
+      '</div>'+
+      (need!=null?'<div class="note">算法：目标月收息 × 12 ÷ <b>税后</b>股息率 = 需要的总市值（月均收息已按持股天数扣红利税）。股息率随价格波动，只作规划参考。</div>':'<div class="note">设置目标后，这里会算「按现在这个股息率，还需要多少本金才够」。</div>')+
+     '</div>';
+
+  h+='<div class="sec-head"><h2>每只的攒股进度</h2><span class="small">'+S.items.length+' 只</span></div>';
+  if(!S.items.length) h+='<div class="card"><div class="empty"><b>还没有持仓</b>先去「持仓」添加</div></div>';
+  S.items.forEach(it=>{
+    const r=stats(it);
+    const remain=Math.max(0,(it.target||0)-it.shares);
+    const every=Math.min(12,Math.max(1,+it.planEvery||1));
+    const times=it.add>0?Math.ceil(remain/it.add):null;
+    const months=times!=null?times*every:null;
+    const isYear=every>1;
+    const eta=months!=null?new Date(new Date().getFullYear(),new Date().getMonth()+months,1):null;
+    const monthsToGoal = (S.cfg.monthGoal>0&&r.dps>0&&it.add>0)
+      ? Math.ceil(Math.max(0,(S.cfg.monthGoal/ S.items.length*12)/r.dps - it.shares)/it.add) : null;
+    h+='<div class="card">'+
+      '<div class="row"><div><div class="n" style="font-size:14.5px">'+it.name+'<span class="c">'+it.code+'</span></div>'+
+      '<div class="s num">现持 '+f0(it.shares)+' 股 · 目标 '+(it.target>0?f0(it.target)+' 股':'未设')+(it.add>0?' · '+planText(it):'')+'</div></div>'+
+      '<div class="r"><div class="v num" style="color:var(--primary)">'+fp(r.prog,0)+'</div><div class="d muted">进度</div></div></div>'+
+      '<div class="pbar"><i style="width:'+((r.prog||0)*100).toFixed(1)+'%"></i></div>'+
+      '<div class="grid3" style="margin-top:11px">'+
+        kpiBox('还差',(it.target>0?f0(remain)+' 股':'—'))+
+        kpiBox('按计划还需',(months!=null?(months>=24?Math.round(months/12)+' 年':months+' 个月'):'—'))+
+        kpiBox('预计达成',(eta?ymd(eta).slice(0,7):'—'))+
+      '</div>'+
+      '<div class="note">满目标后年化收息约 '+fm((it.target||it.shares)*(r.annIncomeNet||r.annIncome)/(it.shares||1),0)+' 元（税后，按每股 '+fm(r.dps,4)+' 元算）。</div>'+
+      '</div>';
+  });
+  h+=yieldSection();
+
+  h+='<div class="card" style="background:var(--panel)"><div class="row"><div class="small">数据、税率、导出</div>'+
+     '<button class="btn sm line" data-act="go" data-tab="settings">设置 ›</button></div></div>';
+  return h;
+}
+
+/* ===================== 视图：设置 ===================== */
+function viewSettings(){
+  return '<div class="card">'+
+    '<div class="f"><label>年支出（用于算 FIRE 覆盖，元）</label><input id="stExpense" type="number" inputmode="decimal" value="'+(S.cfg.annualExpense||'')+'" placeholder="例如 120000"></div>'+
+    '<div class="f"><label>月收息目标（元/月）</label><input id="stMonth" type="number" inputmode="decimal" value="'+(S.cfg.monthGoal||'')+'" placeholder="例如 3000"></div>'+
+    '<div class="f"><label>默认红利税率（%）</label><input id="stTax" type="number" inputmode="decimal" value="'+(S.cfg.taxDefault||0)+'"><div class="hint">持股超 1 年免征，填 0；1 个月内 20；1 个月至 1 年 10。</div></div>'+
+    '<button class="btn block" data-act="saveSettings">保存设置</button></div>'+
+    '<div class="sec-head"><h2>数据</h2></div>'+
+    '<div class="card">'+
+      '<div class="row" style="margin-bottom:10px"><div><div style="font-weight:600;font-size:14px">导出备份</div><div class="small">JSON 含全部持仓与分红记录</div></div><button class="btn sm line" data-act="exportJson">导出</button></div>'+
+      '<div class="hr"></div>'+
+      '<div class="row" style="margin-bottom:10px"><div><div style="font-weight:600;font-size:14px">导入备份</div><div class="small">会覆盖当前全部数据</div></div><button class="btn sm line" data-act="importJson">选择文件</button></div>'+
+      '<div class="hr"></div>'+
+      '<div class="row" style="margin-bottom:10px"><div><div style="font-weight:600;font-size:14px">导出分红 CSV</div><div class="small">可直接用 Excel 打开</div></div><button class="btn sm line" data-act="exportCsv">导出</button></div>'+
+      '<div class="hr"></div>'+
+      '<div class="row"><div><div style="font-weight:600;font-size:14px;color:#c0392b">清空全部数据</div><div class="small">不可恢复，先导出备份</div></div><button class="btn sm danger" data-act="resetAll">清空</button></div>'+
+      '<input type="file" id="fileInput" accept=".json,application/json" style="display:none">'+
+    '</div>'+
+    '<div class="sec-head"><h2>说明</h2></div>'+
+    '<div class="card"><div class="small" style="line-height:1.75">'+
+      '· 本软件仅用于个人学习与记账研究，不构成投资建议；行情与分红数据来自东方财富公开接口，可能有延迟或不准确，以券商与你实际到账为准。<br>'+
+      '· 全部数据只存在这台设备的浏览器里（localStorage），不上传任何服务器。换设备请用「导出/导入」搬。<br>'+
+      '· 这是记账工具，不构成投资建议。'+
+    '</div></div>'+
+    '<div class="note" style="text-align:center;margin-top:16px">攒股收息账本 · v1.64 · 构建 2026-12-09 22:06</div>';
+}
+/* ===================== 渲染 ===================== */
+/* 加仓条件提示：现价股息率 ≥ 设定值 */
+function yieldHits(){
+  const held=S.items.map(it=>({it:it,r:stats(it),th:+it.addYield||0,watch:false}));
+  const wl=watchList().map(w=>({it:w,r:watchStats(w),th:+w.addYield||0,watch:true}));
+  return held.concat(wl)
+    .filter(x=>x.th>0 && x.r && x.r.yPrice!=null && x.r.yPrice*100>=x.th)
+    .sort((a,b)=>(b.r.yPrice-b.th/100)-(a.r.yPrice-a.th/100));
+}
+function renderTip(){
+  const el=$('#tip'); if(!el) return;
+  const hits=yieldHits();
+  if(!hits.length){ el.hidden=true; el.innerHTML=''; return; }
+  const thOf=t=>String(t).replace(/\.0$/,'');
+  let txt;
+  if(hits.length===1){
+    const h=hits[0];
+    txt='<b>'+h.it.name+'</b>'+(h.watch?'<span class="tag gold" style="margin:0 4px">观望</span>':'')+' 现价 '+fm(h.r.price,3)+'，股息率 '+fp(h.r.yPrice)+'（≥'+thOf(h.th)+'%），达到加仓条件';
+  }else{
+    txt=hits.length+' 只达到加仓条件：'+hits.slice(0,2).map(h=>h.it.name+' '+fp(h.r.yPrice)).join('、')+(hits.length>2?' 等':'');
+  }
+  el.hidden=false;
+  el.innerHTML='<div class="tp-t">'+txt+'</div><div class="tp-a">看看 ›</div>';
+}
+function showYieldTip(){
+  const hits=yieldHits();
+  if(!hits.length){
+    openSheet('加仓提醒',
+      '<div class="empty"><b>暂时没有标的达到各自的加仓条件</b>条件在「攒股」里按每只设置。</div>', null);
+    return;
+  }
+  let h='<div class="note" style="margin-top:0">按「现价股息率 = 每股年派息 ÷ 现价」算，和每只自己的加仓条件比。股息率随价格波动，仅作参考。</div>';
+  h+='<div class="card pad0" style="margin-top:10px">'+hits.map(x=>{
+    const it=x.it,r=x.r;
+    return '<div class="it" style="cursor:default"><div class="row"><div style="min-width:0">'+
+      '<div class="n" style="font-size:14px">'+it.name+(x.watch?'<span class="tag gold">观望</span>':'')+'<span class="c">'+it.code+'</span></div>'+
+      '<div class="s num">现价 '+fm(r.price,3)+' · 每股年派息 '+fm(r.dps,4)+'</div>'+
+      '<div class="s num" style="margin-top:2px">股息率 <b style="color:var(--primary-deep)">'+fp(r.yPrice)+'</b> ≥ '+String(x.th).replace(/\.0$/,'')+'%'+(x.watch?'':' · 成本股息率 '+fp(r.yCost))+'</div>'+
+      '</div><div class="r"><div class="v num" style="color:var(--up)">'+fp(r.yPrice)+'</div><div class="d muted">现价股息率</div></div></div>'+
+      (x.watch?'':'<div class="btnrow" style="margin-top:8px"><button class="btn sm" data-act="addPos" data-code="'+it.code+'">记录加仓（填价格和数量）</button></div>')+
+      '</div>';
+  }).join('')+'</div>';
+  openSheet('达到加仓条件的标的', h, null);
+}
+function render(scrollTop){
+  const v=$('#view');
+  if(TAB==='overview') v.innerHTML=viewOverview();
+  else if(TAB==='holdings') v.innerHTML=viewHoldings();
+  else if(TAB==='divs') v.innerHTML=viewDivs();
+  else if(TAB==='plan') v.innerHTML=viewPlan();
+  else v.innerHTML=viewSettings();
+  if(TAB==='plan') bindDrag();
+  renderHeader();
+  renderTip();
+  document.querySelectorAll('#tabbar button').forEach(b=>{
+    b.classList.toggle('on', b.dataset.tab===TAB || (TAB==='settings'&&b.dataset.tab==='plan'));
+  });
+  if(scrollTop!==false) window.scrollTo(0,0);
+}
+function goTab(t){ TAB=t; render(); }
+
+/* ===================== 弹层 ===================== */
+function openSheet(title,html,onOk,okText){
+  $('#sheetTitle').textContent=title;
+  $('#sheetBody').innerHTML=html;
+  const ok=$('#sheetOk');
+  ok.textContent=okText||'确定';
+  ok.style.display=onOk?'':'none';
+  ok.onclick=()=>{ if(onOk && onOk()===false) return; closeSheet(); };
+  $('#sheetWrap').classList.add('on');
+  document.body.classList.add('lock');
+}
+function closeSheet(){
+  $('#sheetWrap').classList.remove('on');
+  document.body.classList.remove('lock');
+}
+const val=id=>{ const e=$('#'+id); return e?e.value.trim():''; };
+const num=id=>{ const v=parseFloat(val(id)); return isFinite(v)?v:0; };
+
+/* ===================== 网络 ===================== */
+async function getJSON(url){
+  const r=await fetch(url,{cache:'no-store'});
+  if(!r.ok) throw new Error('HTTP '+r.status);
+  return await r.json();
+}
+/* 东财行情有多个镜像域，逐个试，避免单域被挡就整页没行情 */
+const QUOTE_HOSTS=['https://push2.eastmoney.com','https://82.push2.eastmoney.com','https://1.push2.eastmoney.com','https://23.push2.eastmoney.com'];
+async function quoteJSON(path){
+  let err=null;
+  for(const h of QUOTE_HOSTS){
+    try{ return await getJSON(h+path); }catch(e){ err=e; }
+  }
+  throw err||new Error('行情源不可用');
+}
+function applyQuote(code,price,prev,chg,name,tsSec){
+  if(!(price>0)) return false;
+  /* 报价日期：东财给 f124（秒级时间戳），腾讯脚本给 14 位「YYYYMMDDhhmmss」；都没有就沿用上次已知日期 */
+  let dt=null;
+  if(typeof tsSec==='string' && /^\d{14}$/.test(tsSec)) dt=tsSec.slice(0,4)+'-'+tsSec.slice(4,6)+'-'+tsSec.slice(6,8);
+  else if(isFinite(tsSec)&&tsSec>0) dt=ymd(new Date(tsSec*1000));
+  if(!dt) dt=(S.quotes[code]||{}).dt||null;
+  S.quotes[code]={price:price,prevClose:(prev>0?prev:null),
+    chgPct:(isFinite(chg)?chg:null),name:name||((S.quotes[code]||{}).name)||'',ts:Date.now(),dt:dt};
+  const it=itemOf(code);
+  if(it && name) it.name=name;
+  const w=watchOf(code);
+  if(w && name) w.name=name;
+  return true;
+}
+/* 腾讯行情兜底：脚本注入不受 CORS 限制，只要价格、不要名字 */
+function qtQuote(list){
+  return new Promise((resolve,reject)=>{
+    const qs=list.map(i=>(i.market===1?'sh':'sz')+i.code).join(',');
+    const s=document.createElement('script');
+    let done=false;
+    const timer=setTimeout(()=>{ if(!done){done=true;s.remove();reject(new Error('腾讯行情超时'));} },9000);
+    s.src='https://qt.gtimg.cn/q='+qs+'&_='+Date.now();
+    s.onload=()=>{ if(done) return; done=true; clearTimeout(timer); s.remove(); resolve(); };
+    s.onerror=()=>{ if(done) return; done=true; clearTimeout(timer); s.remove(); reject(new Error('腾讯行情不可用')); };
+    document.head.appendChild(s);
+  });
+}
+function readQt(list){
+  let n=0;
+  list.forEach(it=>{
+    const raw=window['v_'+(it.market===1?'sh':'sz')+it.code];
+    if(typeof raw!=='string') return;
+    const f=raw.split('~');
+    const stamp=f.find(x=>/^\d{14}$/.test(x))||null;      // 形如 20261207120531
+    if(applyQuote(it.code,parseFloat(f[3]),parseFloat(f[4]),parseFloat(f[33]),null,stamp)) n++;
+  });
+  return n;
+}
+let _qtTimer=null, _qtBusy=false;
+function startQuoteTimer(){
+  if(_qtTimer) clearInterval(_qtTimer);
+  _qtTimer=setInterval(()=>{
+    if(document.visibilityState!=='visible') return;
+    if(!S.items.length && !watchList().length) return;
+    refreshQuotes(true);
+  },60000);
+  document.addEventListener('visibilitychange',()=>{
+    if(document.visibilityState==='visible' && (S.items.length||watchList().length)) refreshQuotes(true);
+  });
+}
+async function refreshQuotes(silent){
+  if(_qtBusy) return;
+  const list=S.items.concat(watchList()).filter(i=>/^\d{6}$/.test(String(i.code)));
+  if(!list.length){ if(!silent) toast('还没有可拉行情的标的'); return; }
+  _qtBusy=true;
+  const btn=$('#btnRefresh'); if(btn) btn.classList.add('spin');
+  let n=0;
+  try{
+    const secids=list.map(i=>(i.market===1?'1':'0')+'.'+i.code).join(',');
+    const path='/api/qt/ulist.np/get?fltt=2&secids='+secids+
+      '&fields=f2,f3,f4,f12,f13,f14,f18,f124&_='+Date.now();
+    const j=await quoteJSON(path);
+    const diff=(j&&j.data&&j.data.diff)||[];
+    diff.forEach(d=>{
+      if(applyQuote(d.f12,d.f2,d.f18,d.f3,d.f14,d.f124)) n++;
+    });
+  }catch(e){
+    try{
+      await qtQuote(list);
+      n=readQt(list);
+    }catch(e2){ n=0; }
+  }
+  if(n){
+    S.cfg.quoteTime=Date.now(); save(); render(false);
+    if(!silent) toast('行情已更新 '+n+' 只');
+  }else{
+    if(!silent) toast('行情拉取失败（东财 + 腾讯都不通，可手动填现价）');
+  }
+  _qtBusy=false;
+  if(btn) btn.classList.remove('spin');
+}
+/* 打开时静默核对：按「派息日当天是否已持有」补记，不弹任何提示 */
+async function autoDivSync(){
+  try{
+    if(!navigator.onLine) return;
+    const now=Date.now();
+    if(S.cfg.lastAuto && now-S.cfg.lastAuto < 3*3600*1000) return;
+    const list=S.items.filter(i=>/^\d{6}$/.test(String(i.code)) && i.shares>0);
+    if(!list.length) return;
+    S.cfg.lastAuto=now; save();
+    const today=todayStr();
+    let added=0, histChanged=false;
+    for(const it of list){
+      let rows=[];
+      try{ rows=await fetchDivs(it.code); }catch(e){ continue; }
+      if(rows.length){ recordHist(it.code, rows); histChanged=true; }   // 派息史：与是否持有无关，用于算股息率/预估
+      if(!it.startDate) continue;         // 没填开始持有日期，不补记入账
+      rows.forEach(r=>{
+        if(r.exDate < it.startDate) return;                       // 派息日还没持有
+        if(r.exDate > today) return;                              // 还没到
+        if(S.divs.some(d=>d.code===it.code && String(d.exDate||'').slice(0,10)===r.exDate)) return;
+        if((S.cfg.divSkip||[]).indexOf(it.code+'|'+r.exDate)>=0) return;   // 用户删过的不再补
+        S.divs.push({id:uid(),code:it.code,name:it.name,exDate:r.exDate,payDate:r.exDate,
+          perShare:r.perShare,shares:it.shares,tax:S.cfg.taxDefault||0,
+          net:r.perShare*it.shares*(1-(S.cfg.taxDefault||0)/100),src:'auto'});
+        added++;
+      });
+    }
+    if(added||histChanged) save();
+    if(added||histChanged) render(false);
+  }catch(e){}
+}
+async function fetchDivs(code){
+  const filter=encodeURIComponent('(SECURITY_CODE="'+String(code).trim()+'")');
+  const url='https://datacenter-web.eastmoney.com/api/data/v1/get?reportName=RPT_SHAREBONUS_DET'+
+    '&columns=ALL&filter='+filter+'&pageSize=40&sortColumns=EX_DIVIDEND_DATE&sortTypes=-1&source=WEB&client=WEB&_='+Date.now();
+  const j=await getJSON(url);
+  const rows=(j&&j.result&&j.result.data)||[];
+  return rows.filter(d=>d.EX_DIVIDEND_DATE && (+d.PRETAX_BONUS_RMB>0)).map(d=>({
+    exDate:String(d.EX_DIVIDEND_DATE).slice(0,10),
+    perShare:+((+d.PRETAX_BONUS_RMB)/10).toFixed(4),
+    plan:d.IMPL_PLAN_PROFILE||'',
+    progress:d.ASSIGN_PROGRESS||'',
+    bizDate:d.REPORT_DATE?String(d.REPORT_DATE).slice(0,10):'',
+    interval:d.EX_DIVIDEND_DAYS||null
+  }));
+}
+
+/* ===================== 表单：持仓 ===================== */
+function itemForm(it){
+  it=it||{code:'',name:'',market:1,shares:'',cost:'',price:'',target:'',add:'',note:'',startDate:todayStr(),planEvery:1,planUnit:'month',planMonth:1};
+  return ''+
+  '<div class="f2"><div class="f"><label>代码</label><input id="fiCode" inputmode="numeric" value="'+(it.code||'')+'" placeholder="600900"></div>'+
+  '<div class="f"><label>名称</label><input id="fiName" value="'+(it.name||'')+'" placeholder="长江电力"></div></div>'+
+  '<div class="f"><label>市场</label><select id="fiMarket">'+
+    '<option value="1"'+(it.market===1?' selected':'')+'>沪市 / 北交所</option>'+
+    '<option value="0"'+(it.market===0?' selected':'')+'>深市</option></select>'+
+    '<div class="hint">填 6 位代码会自动判断；ETF 用 6 位场内代码（如 510880）。</div></div>'+
+  '<div class="f2"><div class="f"><label>持有股数</label><input id="fiShares" type="number" inputmode="decimal" value="'+(it.shares||'')+'"></div>'+
+  '<div class="f"><label>成本价（元/股）</label><input id="fiCost" type="number" inputmode="decimal" step="0.001" value="'+(it.cost||'')+'"></div></div>'+
+  '<div class="f"><label>开始持有日期</label><input id="fiStart" type="date" value="'+(it.startDate||'')+'">'+
+    '<div class="hint">按自然日算：昨天买入，今天显示「持有 1 天」。加仓不会改这个日期。</div></div>'+
+  '<div class="f"><label>手动现价（可留空，用行情）</label><input id="fiPrice" type="number" inputmode="decimal" step="0.001" value="'+(it.price||'')+'"></div>'+
+  '<div class="f"><label>目标股数</label><input id="fiTarget" type="number" inputmode="decimal" value="'+(it.target||'')+'" placeholder="50000"></div>'+
+  '<div class="f2"><div class="f"><label>加仓间隔</label><select id="fiEvery">'+
+    Array.from({length:12},(_,i)=>{const n=i+1;
+      const cap = n===1?'（每月）':(n===12?'（每年）':'');
+      return '<option value="'+n+'"'+((it.planEvery||1)==n?' selected':'')+'>每 '+n+' 个月'+cap+'</option>';}).join('')+
+  '</select></div>'+
+  '<div class="f"><label>每次攒多少股</label><input id="fiAdd" type="number" inputmode="decimal" value="'+(it.add||'')+'" placeholder="500"></div></div>'+
+  '<div class="hint" style="margin:-6px 0 14px">选「每 1 个月」就是每月都加；「每 12 个月」就是一年加一次。<br>计划只用于算进度和预估，<b>不会自动增加持仓</b>；实际买入请用「加仓」填成交价和数量。</div>'+
+  '<div class="f"><label>备注</label><input id="fiNote" value="'+(it.note||'')+'" placeholder="分红再投 / 底仓不动"></div>';
+}
+function openItemForm(it){
+  const isNew=!it;
+  openSheet(isNew?'添加持仓':'编辑持仓', itemForm(it), ()=>{
+    const code=val('fiCode'), name=val('fiName');
+    if(!/^\d{6}$/.test(code)){ toast('请填 6 位证券代码'); return false; }
+    if(!isNew && itemOf(code) && itemOf(code)!==it){ toast('这个代码已经在持仓里了'); return false; }
+    const every=Math.min(12,Math.max(1,num('fiEvery')||1));
+    const obj={
+      id:isNew?uid():it.id, code, name:name||code,
+      market:+val('fiMarket'), shares:num('fiShares'), cost:num('fiCost'),
+      price:num('fiPrice')||null, target:num('fiTarget'), add:num('fiAdd'), note:val('fiNote'),
+      startDate:val('fiStart'),
+      planEvery:every,
+      planUnit:(every===1?'month':'year'), planMonth:1
+    };
+    if(isNew) S.items.push(obj);
+    else Object.assign(it,obj);
+    S.cfg.demo=false;
+    save(); closeSheet(); render(false);
+    toast(isNew?'已添加':'已保存');
+    // 名字留空时自动补一次
+    if(!name) refreshQuotes(true);
+  });
+  if(!isNew){
+    const del=document.createElement('button');
+    del.className='btn danger block'; del.style.marginTop='6px';
+    del.textContent='删除这只持仓'; del.dataset.act='delItem'; del.dataset.code=it.code;
+    $('#sheetBody').appendChild(del);
+  }
+
+  // 代码自动判断市场 + 自动取名字
+  const c=$('#fiCode');  if(c){
+    c.addEventListener('input',()=>{ const v=c.value.trim(); if(/^\d{6}$/.test(v)) $('#fiMarket').value=String(guessMarket(v)); });
+    c.addEventListener('blur',async ()=>{
+      const v=c.value.trim(); if(!/^\d{6}$/.test(v)) return;
+      if(val('fiName')) return;
+      try{
+        const m=guessMarket(v); $('#fiMarket').value=String(m);
+        const j=await quoteJSON('/api/qt/stock/get?fltt=2&secid='+m+'.'+v+'&fields=f43,f58,f60');
+        if(j&&j.data&&j.data.f58){ $('#fiName').value=j.data.f58; if(j.data.f43&&!val('fiPrice')) $('#fiPrice').value=j.data.f43; }
+      }catch(e){}
+    });
+  }
+}
+
+/* ===================== 动作 ===================== */
+function addPos(code){
+  const it=itemOf(code); if(!it) return;
+  const q=qOf(code);
+  openSheet('加仓 · '+it.name,
+    '<div class="f2"><div class="f"><label>买入股数</label><input id="pQty" type="number" inputmode="decimal" placeholder="100"></div>'+
+    '<div class="f"><label>买入价</label><input id="pPrice" type="number" inputmode="decimal" step="0.001" value="'+(q?q.price:(it.price||it.cost||''))+'"></div></div>'+
+    '<div class="f"><label>手续费（元）</label><input id="pFee" type="number" inputmode="decimal" value="0"></div>'+
+    '<div class="f"><label>买入日期</label><input id="pDate" type="date" value="'+todayStr()+'">'+
+    '<div class="hint">用真实成交日，红利税按各批次的持有天数分档（≤1 个月 20%、1 个月~1 年 10%、超 1 年免征）。</div></div>'+
+    '<div class="hint">按加权平均法重算成本价。现持 '+f0(it.shares)+' 股，成本 '+fm(it.cost,3)+'。</div>',
+    ()=>{
+      const qty=num('pQty'), price=num('pPrice'), fee=num('pFee');
+      if(qty<=0||price<=0){ toast('股数和价格要大于 0'); return false; }
+      const buyDate=(val('pDate')||todayStr()).slice(0,10);
+      const newShares=it.shares+qty;
+      it.cost=(it.cost*it.shares+price*qty+fee)/newShares;
+      it.shares=newShares;
+      it.lots=(it.lots||[]);
+      it.lots.push({d:buyDate,q:qty});
+      S.cfg.demo=false;
+      S.logs.unshift({date:todayStr(),text:'加仓 '+it.name+' '+f0(qty)+' 股 @'+fm(price,3)});
+      save(); closeSheet(); render(false); toast('已加仓');
+    },'确认加仓');
+}
+function cutPos(code){
+  const it=itemOf(code); if(!it) return;
+  const q=qOf(code);
+  openSheet('减仓 · '+it.name,
+    '<div class="f2"><div class="f"><label>卖出股数</label><input id="pQty" type="number" inputmode="decimal" placeholder="100"></div>'+
+    '<div class="f"><label>卖出价</label><input id="pPrice" type="number" inputmode="decimal" step="0.001" value="'+(q?q.price:(it.price||it.cost||''))+'"></div></div>'+
+    '<div class="f2"><div class="f"><label>手续费（元）</label><input id="pFee" type="number" inputmode="decimal" value="0"></div>'+
+    '<div class="f"><label>卖出日期</label><input id="pDate" type="date" value="'+todayStr()+'"></div></div>'+
+    '<div class="hint">现持 '+f0(it.shares)+' 股，成本 '+fm(it.cost,3)+'。卖出不改成本价，只减股数（成本口径不变）；手续费从卖出所得里扣，只记进流水。批次按先进先出扣减。</div>',
+    ()=>{
+      const qty=num('pQty'), price=num('pPrice'), fee=num('pFee');
+      const sellDate=(val('pDate')||todayStr()).slice(0,10);
+      if(qty<=0||price<=0){ toast('股数和价格要大于 0'); return false; }
+      if(qty>it.shares){ toast('超过持有股数'); return false; }
+      it.shares-=qty;
+      /* 先进先出：从最早批次里扣，跟券商算持有期一致 */
+      let left=qty;
+      it.lots=(it.lots||[]).slice().sort((a,b)=>String(a.d).localeCompare(String(b.d)));
+      it.lots.forEach(l=>{ if(left<=0) return; const take=Math.min(left,l.q); l.q-=take; left-=take; });
+      it.lots=it.lots.filter(l=>l.q>0.001);
+      S.cfg.demo=false;
+      const gross=price*qty-fee;
+      S.logs.unshift({date:sellDate,text:'减仓 '+it.name+' '+f0(qty)+' 股 @'+fm(price,3)+
+        '，手续费 '+fm(fee,2)+'，净得 '+fm(gross,2)});
+      save(); closeSheet(); render(false); toast('已减仓');
+    },'确认减仓');
+}
+function editDiv(id){
+  const d=S.divs.find(x=>x.id===id); if(!d) return;
+  openSheet('编辑分红',
+    '<div class="f"><label>派息到账日</label><input id="dDate" type="date" value="'+(d.payDate||d.exDate||'')+'"></div>'+
+    '<div class="f2"><div class="f"><label>每股派息（税前）</label><input id="dPer" type="number" inputmode="decimal" step="0.0001" value="'+d.perShare+'"></div>'+
+    '<div class="f"><label>计息股数</label><input id="dShares" type="number" inputmode="decimal" value="'+d.shares+'"></div></div>'+
+    '<div class="f"><label>红利税率（%）</label><input id="dTax" type="number" inputmode="decimal" value="'+(d.tax||0)+'"></div>'+
+    '<div class="f"><label>除权除息日（可选）</label><input id="dEx" type="date" value="'+(d.exDate||'')+'"></div>'+
+    '<button class="btn danger block" data-act="delDiv" data-id="'+d.id+'" style="margin-top:6px">删除这笔</button>',
+    ()=>{
+      d.payDate=val('dDate'); d.exDate=val('dEx')||d.payDate;
+      d.perShare=num('dPer'); d.shares=num('dShares'); d.tax=num('dTax');
+      d.net=d.perShare*d.shares*(1-d.tax/100);
+      save(); closeSheet(); render(false); toast('已保存');
+    },'保存');
+}
+function addDiv(){
+  if(!S.items.length){ toast('先添加持仓'); return; }
+  const opts=S.items.map(i=>'<option value="'+i.code+'">'+i.name+'（'+i.code+'）</option>').join('');
+  openSheet('记一笔分红',
+    '<div class="f"><label>标的</label><select id="dCode">'+opts+'</select></div>'+
+    '<div class="f"><label>派息到账日</label><input id="dDate" type="date" value="'+todayStr()+'"></div>'+
+    '<div class="f2"><div class="f"><label>每股派息（税前）</label><input id="dPer" type="number" inputmode="decimal" step="0.0001" placeholder="0.31"></div>'+
+    '<div class="f"><label>计息股数</label><input id="dShares" type="number" inputmode="decimal"></div></div>'+
+    '<div class="f"><label>红利税率（%）</label><input id="dTax" type="number" inputmode="decimal" value="'+(S.cfg.taxDefault||0)+'"></div>'+
+    '<div class="hint">每股派息按「每 10 股派 X 元」除以 10 填。股数默认带当前持仓。</div>',
+    ()=>{
+      const code=val('dCode'), it=itemOf(code);
+      const per=num('dPer'); if(per<=0){ toast('每股派息要大于 0'); return false; }
+      const dt=val('dDate')||todayStr();
+      S.divs.push({id:uid(),code,name:it?it.name:code,exDate:dt,payDate:dt,perShare:per,
+        shares:num('dShares'),tax:num('dTax'),
+        net:per*num('dShares')*(1-num('dTax')/100)});
+      save(); closeSheet(); render(false); toast('已记录');
+    },'保存');
+  const sel=$('#dCode');
+  const fill=()=>{ const it=itemOf(sel.value); if(it&&$('#dShares')) $('#dShares').value=it.shares; };
+  sel.addEventListener('change',fill); fill();
+}
+function pullDiv(code){
+  const it=itemOf(code);
+  openSheet('拉取分红 · '+(it?it.name:code),'<div class="empty">正在从东方财富拉取…</div>',null);
+  $('#sheetOk').style.display='none';
+  fetchDivs(code).then(rows=>{
+    if(!rows.length){ $('#sheetBody').innerHTML='<div class="empty"><b>没取到这个标的的分红记录</b>可能是 ETF / 基金（分红数据口径不同），或代码不对，可手动记一笔</div>'; return; }
+    showImportSheet([{code:code,name:it?it.name:code,rows:rows}]);
+  }).catch(e=>{
+    $('#sheetBody').innerHTML='<div class="empty"><b>拉取失败</b>'+(e.message||'网络错误')+'<br>可手动记一笔分红</div>';
+  });
+}
+function pullAll(){
+  if(!S.items.length){ toast('先添加持仓'); return; }
+  openSheet('拉取全部分红','<div class="empty">正在拉取 '+S.items.length+' 只标的的分红记录…</div>',null);
+  $('#sheetOk').style.display='none';
+  const list=S.items.slice();
+  const out=[];
+  (async()=>{
+    for(const it of list){
+      try{
+        const rows=await fetchDivs(it.code);
+        if(rows.length) out.push({code:it.code,name:it.name,rows});
+      }catch(e){}
+    }
+    if(!out.length){ $('#sheetBody').innerHTML='<div class="empty"><b>没有取到数据</b>可能网络受限，或这些标的（如 ETF）没有分红接口数据</div>'; return; }
+    showImportSheet(out);
+  })();
+}
+function showImportSheet(groups){
+  groups.forEach(g=>recordHist(g.code, g.rows));
+  save();
+  let idx=0; const flat=[];
+  groups.forEach(g=>g.rows.forEach(r=>{
+    const dup=S.divs.some(d=>d.code===g.code&&String(d.exDate||'').slice(0,10)===r.exDate);
+    const yr=+String(r.exDate).slice(0,4);
+    const old=yr < (new Date().getFullYear()-2);
+    flat.push({code:g.code,name:g.name,exDate:r.exDate,perShare:r.perShare,plan:r.plan,dup,old,sel:!dup&&!old});
+  }));
+  IMPORT_PICK=flat;
+  const body=()=>{
+    let h='<div class="small" style="margin-bottom:8px">勾选要入账的派息。默认勾选近 3 年（更早的年份用现在的持股数会虚增历史，按需自己勾）。已记录的默认不勾。</div>';
+    let cur=null;
+    flat.forEach((r,i)=>{
+      if(r.code!==cur){ cur=r.code; h+='<div class="sec-head" style="margin:10px 0 4px"><h2>'+r.name+'</h2></div>'; }
+      const it=itemOf(r.code);
+      const est=r.perShare*(it?it.shares:0);
+      h+='<div class="it" data-act="pickDiv" data-i="'+i+'" style="padding:10px 0">'+
+        '<div class="row"><div style="display:flex;gap:10px;align-items:center;min-width:0">'+
+        '<div class="chk '+(r.sel?'on':'')+'">'+(r.sel?'✓':'')+'</div>'+
+        '<div style="min-width:0"><div class="n" style="font-size:13.5px">'+r.exDate+' 除权'+
+          (r.dup?'<span class="tag">已记录</span>':'')+(r.old?'<span class="tag">较早</span>':'')+'</div>'+
+        '<div class="s" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis">'+(r.plan||'')+'</div></div></div>'+
+        '<div class="r"><div class="v num" style="font-size:13.5px">≈'+fm(est,0)+'</div><div class="d muted">每股 '+fm(r.perShare,4)+'</div></div>'+
+        '</div></div>';
+    });
+    return h;
+  };
+  const draw=()=>{ $('#sheetBody').innerHTML=body(); };
+  openSheet('选择要入账的分红', body(), ()=>{
+    let n=0;
+    flat.filter(r=>r.sel).forEach(r=>{
+      if(S.divs.some(d=>d.code===r.code&&String(d.exDate||'').slice(0,10)===r.exDate)) return;
+      const it=itemOf(r.code);
+      const sh=it?it.shares:0;
+      S.divs.push({id:uid(),code:r.code,name:r.name,exDate:r.exDate,payDate:r.exDate,
+        perShare:r.perShare,shares:sh,tax:S.cfg.taxDefault||0,
+        net:r.perShare*sh*(1-(S.cfg.taxDefault||0)/100),src:'eastmoney'});
+      n++;
+    });
+    save(); render(false); toast(n?('已入账 '+n+' 笔'):'没有新增');
+  },'导入选中');
+  draw();
+}
+/* ===================== 设置 / 数据 ===================== */
+function saveSettings(){
+  S.cfg.annualExpense=num('stExpense');
+  S.cfg.monthGoal=num('stMonth');
+  S.cfg.taxDefault=num('stTax');
+  save(); toast('已保存'); render(false);
+}
+function editGoal(){
+  openSheet('攒股目标',
+    '<div class="f"><label>月收息目标（元/月）</label><input id="gMonth" type="number" inputmode="decimal" value="'+(S.cfg.monthGoal||'')+'" placeholder="3000"></div>'+
+    '<div class="f"><label>年支出（元，用于算 FIRE 覆盖）</label><input id="gExp" type="number" inputmode="decimal" value="'+(S.cfg.annualExpense||'')+'" placeholder="120000"></div>'+
+    '<div class="hint">月目标 3000 元 = 年 36000 元股息。按 4% 股息率估算约需 90 万本金。</div>',
+    ()=>{ S.cfg.monthGoal=num('gMonth'); S.cfg.annualExpense=num('gExp'); save(); render(false); toast('已保存'); },'保存');
+}
+function download(name,text,type){
+  const blob=new Blob([text],{type:type||'application/json;charset=utf-8'});
+  const a=document.createElement('a');
+  a.href=URL.createObjectURL(blob); a.download=name;
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(()=>URL.revokeObjectURL(a.href),4000);
+}
+function exportJson(){
+  download('攒股收息备份-'+todayStr()+'.json', JSON.stringify(S,null,2));
+  toast('已导出备份');
+}
+function exportCsv(){
+  const head=['派息日','标的','代码','每股派息','股数','税率%','税前金额','净额'];
+  const lines=[head.join(',')].concat(S.divs.slice().sort((a,b)=>String(a.payDate||a.exDate).localeCompare(String(b.payDate||b.exDate)))
+    .map(d=>[d.payDate||d.exDate||'',(d.name||'').replace(/,/g,''),d.code,d.perShare,d.shares,d.tax||0,
+      (d.perShare*d.shares).toFixed(2),(d.net||0).toFixed(2)].join(',')));
+  download('攒股收息-分红明细-'+todayStr()+'.csv','\ufeff'+lines.join('\r\n'),'text/csv;charset=utf-8');
+  toast('已导出 CSV');
+}
+function importJson(){
+  const f=$('#fileInput');
+  f.value='';
+  f.onchange=()=>{
+    const file=f.files&&f.files[0]; if(!file) return;
+    const rd=new FileReader();
+    rd.onload=()=>{
+      try{
+        const obj=JSON.parse(String(rd.result));
+        if(!obj||typeof obj!=='object') throw new Error('格式不对');
+        Object.keys(S).forEach(k=>delete S[k]);
+        Object.assign(S,normalize(obj));
+        save(); render(); toast('导入成功');
+      }catch(e){ toast('导入失败：'+e.message); }
+    };
+    rd.readAsText(file);
+  };
+  f.click();
+}
+function resetAll(){
+  openSheet('确认清空？',
+    '<div class="empty" style="padding:14px 0"><b>会删掉全部持仓与分红记录</b>清空前建议先到「设置 → 导出备份」留一份</div>',
+    ()=>{ Object.keys(S).forEach(k=>delete S[k]); Object.assign(S,normalize({
+        cfg:{annualExpense:0,monthGoal:0,yearGoal:0,taxDefault:0,quoteTime:0,demo:false},items:[],divs:[],logs:[],quotes:{}}));
+      save(); render(); toast('已清空'); },'确认清空');
+}
+
+/* ===================== 事件 ===================== */
+document.addEventListener('click',async e=>{
+  /* 拖拽 / 长按刚结束：这次 click 是手指抬起的副产物，吞掉，别当成「点开改阈值」 */
+  if(DRAG_BLOCK>Date.now()){ e.stopPropagation(); e.preventDefault(); return; }
+  const t=e.target.closest('[data-act]'); if(!t) return;
+  const a=t.dataset.act, code=t.dataset.code, id=t.dataset.id;
+  if(a==='estDetail'){ showEstDetail(); return; }
+  if(a==='estStock'){ showStockEst(t.dataset.code); return; }
+  if(a==='recvDetail'){ showRecvDetail(); return; }
+  if(a==='recvStock'){ showStockRecv(t.dataset.code); return; }
+  if(a==='allRecv'){ showAllRecv(); return; }
+  if(a==='yearRecv'){ showYearRecv(+t.dataset.year); return; }
+  if(a==='stockYear'){ showStockYear(t.dataset.code, +t.dataset.year); return; }
+  if(a==='calYear'){ S.cfg.calYear=Math.min(new Date().getFullYear(),Math.max(2000,(+S.cfg.calYear||new Date().getFullYear())+ +t.dataset.step)); save(); render(false); return; }
+  if(a==='refresh'){ refreshQuotes(false); return; }
+  if(a==='closeSheet'){ closeSheet(); return; }
+  if(a==='go'){ goTab(t.dataset.tab); return; }
+  if(a==='toggle'){ if(OPEN.has(code)) OPEN.delete(code); else OPEN.add(code); render(false); return; }
+  if(a==='addItem'){ openItemForm(null); return; }
+  if(a==='editItem'){ openItemForm(itemOf(code)); return; }
+  if(a==='delItem'){
+    const it=itemOf(code); if(!it) return;
+    const n=divsOf(code).length;
+    if(!confirm('删除「'+it.name+'」？它的 '+n+' 笔分红记录会一起删除。')) return;
+    S.items=S.items.filter(x=>x.code!==code);
+    S.divs=S.divs.filter(x=>x.code!==code);
+    S.cfg.demo=false;
+    save(); closeSheet(); render(false); toast('已删除');
+    return;
+  }
+  if(a==='addPos'){ addPos(code); return; }
+  if(a==='cutPos'){ cutPos(code); return; }
+  if(a==='pullDiv'){ pullDiv(code); return; }
+  if(a==='pullAll'){ pullAll(); return; }
+  if(a==='yieldTip'){ showYieldTip(); return; }
+  if(a==='setYield'){ setYield(code, t.dataset.watch==='1'); return; }
+  if(a==='addWatch'){ addWatch(); return; }
+  if(a==='delWatch'){ delWatch(code); return; }
+  if(a==='pickWatch'){ pickWatch(+t.dataset.i); return; }
+  if(a==='unpickWatch'){
+    const i=+t.dataset.i;
+    if(i>=0 && i<WATCH_SEL.length){
+      WATCH_SEL.splice(i,1); drawSug(); drawSel();
+      const ok=$('#sheetOk'); if(ok) ok.textContent='加入观望'+(WATCH_SEL.length?'（'+WATCH_SEL.length+'）':'');
+    }
+    return;
+  }
+  if(a==='addWatchManual'){ addWatchManual(); return; }
+  if(a==='exportIcs'){ exportICS(); return; }
+  if(a==='addDiv'){ addDiv(); return; }
+  if(a==='editDiv'){ editDiv(id); return; }
+  if(a==='delDiv'){
+    const gone=S.divs.find(x=>x.id===id);
+    if(gone){
+      S.cfg.divSkip=S.cfg.divSkip||[];
+      const k=gone.code+'|'+String(gone.exDate||gone.payDate||'').slice(0,10);
+      if(S.cfg.divSkip.indexOf(k)<0) S.cfg.divSkip.push(k);
+      if(S.cfg.divSkip.length>200) S.cfg.divSkip=S.cfg.divSkip.slice(-200);
+    }
+    S.divs=S.divs.filter(x=>x.id!==id); save(); closeSheet(); render(false); toast('已删除');
+    return;
+  }
+  if(a==='pickDiv'){
+    const i=+t.dataset.i; if(!IMPORT_PICK||!IMPORT_PICK[i]) return;
+    IMPORT_PICK[i].sel=!IMPORT_PICK[i].sel;
+    const chk=t.querySelector('.chk');
+    if(chk){ chk.classList.toggle('on',IMPORT_PICK[i].sel); chk.textContent=IMPORT_PICK[i].sel?'✓':''; }
+    return;
+  }
+  if(a==='saveSettings'){ saveSettings(); return; }
+  if(a==='editGoal'){ editGoal(); return; }
+  if(a==='exportJson'){ exportJson(); return; }
+  if(a==='importJson'){ importJson(); return; }
+  if(a==='exportCsv'){ exportCsv(); return; }
+  if(a==='resetAll'){ resetAll(); return; }
+});
+$('#tabbar').addEventListener('click',e=>{
+  const b=e.target.closest('button[data-tab]'); if(!b) return;
+  goTab(b.dataset.tab);
+});
+
+/* ===================== 启动 ===================== */
+/* 让清单与 SW 都带上当前分享码：服务端每个请求都校验它，装到桌面后启动才不会 403 */
+(function pwa(){
+  try{
+    const q=location.search||'';
+    const mf=$('#mfLink');
+    if(mf && q && !/sharecode=/.test(mf.getAttribute('href'))) mf.setAttribute('href','manifest.json'+q);
+    if('serviceWorker' in navigator && location.protocol!=='file:'){
+      navigator.serviceWorker.register('./sw.js'+q,{scope:'./',updateViaCache:'none'}).catch(()=>{});
+    }
+  }catch(e){}
+})();
+render();
+(function boot(){
+  const stale=!S.cfg.quoteTime || (Date.now()-S.cfg.quoteTime>10*60*1000);
+  if((S.items.length||watchList().length)&&stale) setTimeout(()=>refreshQuotes(true),400);
+  /* 行情每 60 秒自动刷新；页面切到后台暂停，回到前台立刻刷一次 */
+  startQuoteTimer();
+  /* 数据迁移：v2 引入「标的派息史」，升级后强制重拉一次（绕开 3 小时节流） */
+  /* 迁移：早前是全局「加仓提醒股息率」，改成逐只设置 */
+  if(S.cfg.yieldMig!==1 && +S.cfg.addYield>0){
+    S.items.forEach(i=>{ if(!(i.addYield>0)) i.addYield=+S.cfg.addYield; });
+  }
+  if(S.cfg.yieldMig!==1){ S.cfg.yieldMig=1; save(); }
+  if((S.cfg.histVer||0)<2){
+    S.cfg.histVer=2; S.cfg.lastAuto=0;
+    S.items.forEach(it=>{
+      const rows=divsOf(it.code).map(d=>({exDate:d.exDate,perShare:d.perShare}));
+      if(rows.length) recordHist(it.code,rows);
+    });
+    save();
+  }
+  if(S.items.length) setTimeout(autoDivSync,1200);
+  if(watchList().length) setTimeout(watchDivSync,1500);
+})();
+
+</script>
+</body>
+</html>

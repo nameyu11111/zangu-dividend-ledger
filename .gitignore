@@ -1,0 +1,38 @@
+# ---- 本机环境 ----
+local.properties
+.gradle/
+.idea/
+*.iml
+.DS_Store
+Thumbs.db
+
+# ---- 构建产物 ----
+build/
+**/build/
+*.apk
+*.aab
+*.aar
+
+# ---- 签名密钥：绝对不能提交 ----
+*.jks
+*.keystore
+*.p12
+*.pem
+keystore.properties
+zangu-release.jks
+
+# ---- 个人账本数据与备份 ----
+*.db
+*.db-shm
+*.db-wal
+*.sqlite
+*.sqlite3
+_z*.db
+_dbbak/
+*.tar
+*.bak
+zangu_backup_*.json
+
+# ---- 本地调试/验收资料 ----
+_dbg/
+*.log
