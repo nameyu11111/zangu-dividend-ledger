@@ -414,7 +414,7 @@ private fun IntervalPicker(value: Int, onChange: (Int) -> Unit) {
     }
 }
 
-/** 下拉菜单固定显示约 5 行，超出部分在菜单内滚动；打开时定位到当前值 */
+/** 下拉菜单固定显示 4 行，超出部分在菜单内滚动；打开时定位到当前值 */
 @Composable
 private fun MenuList(initialIndex: Int = 0, content: @Composable ColumnScope.() -> Unit) {
     val scroll = rememberScrollState()
