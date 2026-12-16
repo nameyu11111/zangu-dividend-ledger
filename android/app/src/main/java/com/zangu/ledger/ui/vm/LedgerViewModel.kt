@@ -3,13 +3,30 @@ package com.zangu.ledger.ui.vm
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.zangu.ledger.App
+import android.net.Uri
+import androidx.room.withTransaction
+import com.zangu.ledger.BuildConfig
+import com.zangu.ledger.data.exchange.BackupReader
+import com.zangu.ledger.data.exchange.ExchangeFormat
+import com.zangu.ledger.data.exchange.JsonExchangeImpl
+import com.zangu.ledger.data.exchange.LedgerBackup
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import com.zangu.ledger.data.local.ItemEntity
 import com.zangu.ledger.data.local.LotEntity
-import com.zangu.ledger.domain.calc.Calc
+import com.zangu.ledger.domain.model.TradeInput
+import com.zangu.ledger.domain.model.ReviewedTrade
+import com.zangu.ledger.data.remote.StockSearch
 import com.zangu.ledger.domain.calc.MarketHours
+import com.zangu.ledger.domain.calc.RefreshResult
+import com.zangu.ledger.domain.model.Exchange
+import com.zangu.ledger.data.local.forMarket
+import com.zangu.ledger.data.local.withMarket
+import android.os.SystemClock
+import java.time.Instant
 import com.zangu.ledger.ui.Fmt
 import com.zangu.ledger.domain.model.Dividend
-import com.zangu.ledger.domain.model.Lot
+import kotlinx.coroutines.CancellationException
 import com.zangu.ledger.domain.model.LedgerItem
 import com.zangu.ledger.domain.model.Quote
 import com.zangu.ledger.domain.model.Totals
@@ -27,6 +44,10 @@ import kotlinx.coroutines.launch
  */
 data class UiState(
     val loading: Boolean = true,
+    val globalCounts: List<Int> = listOf(0, 0, 0, 0),
+    val exchange: Exchange = Exchange.CN,
+    val lastCheck: RefreshResult? = null,
+    val checking: Boolean = false,
     val items: List<LedgerItem> = emptyList(),
     val watch: List<WatchItem> = emptyList(),
     val dividends: List<Dividend> = emptyList(),
@@ -35,6 +56,7 @@ data class UiState(
     val quotes: Map<String, Quote> = emptyMap(),
     val totals: Totals = Totals(0.0, 0.0, 0.0, null, null, null, 0.0, 0.0, 0.0, 0.0, 0.0),
     val hits: List<YieldHit> = emptyList(),
+    val yieldOrder: List<String> = emptyList(),
     val monthGoal: Double = 0.0,
     val annualExpense: Double = 0.0,
     val taxDefault: Double = 0.0,
@@ -49,6 +71,8 @@ data class UiState(
     /** 买卖成交记录（含手续费），用于已实现盈亏 */
     val trades: List<com.zangu.ledger.data.local.TradeEntity> = emptyList(),
     val toast: String? = null,
+    val backupProgress: String? = null,
+    val backupPreview: LedgerBackup? = null,
     // ---- 添加观望（S6）----
     val searchKeyword: String = "",
     val candidates: List<com.zangu.ledger.domain.model.Candidate> = emptyList(),
@@ -62,31 +86,60 @@ class LedgerViewModel : ViewModel() {
 
     private val repo = App.instance.repo
     private val scheduler = App.instance.scheduler
-    private var silentRefreshing = false
-    private var lastSilentRefreshAt = 0L
+    private var activeRequest: kotlinx.coroutines.Job? = null
+    private var manualFeedback: ((String) -> Unit)? = null
+    private var startedAt = -60_000L
+    private val historyChecks = mutableMapOf<String, Long>()
+    private var historyTask: kotlinx.coroutines.Job? = null
 
-    private val _state = MutableStateFlow(UiState())
+    private val prefs = App.instance.getSharedPreferences("display", android.content.Context.MODE_PRIVATE)
+    private val _state = MutableStateFlow(UiState(exchange = Exchange.entries.firstOrNull {
+        it.name == prefs.getString("exchange", "CN")
+    } ?: Exchange.CN))
     val state: StateFlow<UiState> = _state.asStateFlow()
+
+    private var loadTask: kotlinx.coroutines.Job? = null
 
     init { load() }
 
+    fun selectExchange(exchange: Exchange) {
+        if (state.value.exchange == exchange || state.value.backupProgress != null) return
+        activeRequest?.cancel()
+        activeRequest = null
+        manualFeedback = null
+        startedAt = -60_000L
+        historyTask?.cancel()
+        nameSearchJob?.cancel()
+        searchJob?.cancel()
+        prefs.edit().putString("exchange", exchange.name).apply()
+        _state.value = UiState(exchange = exchange)
+        load()
+    }
+
     fun load() {
-        viewModelScope.launch {
+        loadTask?.cancel()
+        loadTask = viewModelScope.launch {
             // 首次加载：先亮出已有数据（不白屏），再拉最新
-            val snap = repo.snapshot()
+            val board = state.value.exchange
+            val snap = withContext(Dispatchers.Default) { repo.snapshot(board) }
+            val settings = snap.cfg.forMarket(board)
+            if (state.value.exchange != board) return@launch
+            val heldQuotes = snap.items.filter { it.isHolding }.mapNotNull { snap.quotes[it.code] }
             _state.value = _state.value.copy(
                 items = snap.items,
+                globalCounts = snap.globalCounts,
                 watch = snap.watch,
                 dividends = snap.dividends,
                 divHist = snap.divHist,
                 quotes = snap.quotes,
                 totals = snap.totals,
                 hits = snap.hits,
-                monthGoal = snap.cfg.monthGoal,
-                annualExpense = snap.cfg.annualExpense,
-                taxDefault = snap.cfg.taxDefault,
-                quoteDate = snap.quotes.values.mapNotNull { it.date }.maxOrNull(),
-                quoteTime = snap.quotes.values.map { it.tradeTime }.maxOrNull() ?: 0L,
+                yieldOrder = snap.cfg.yieldOrder.split(",").filter { it.isNotBlank() && Exchange.from(it) == board },
+                monthGoal = settings.monthGoal,
+                annualExpense = settings.annualExpense,
+                taxDefault = settings.taxDefault,
+                quoteDate = heldQuotes.mapNotNull { it.date }.maxOrNull(),
+                quoteTime = heldQuotes.maxOfOrNull { it.tradeTime } ?: 0L,
                 refreshedAt = snap.cfg.quoteTime,
                 logs = snap.logs,
                 trades = snap.trades,
@@ -95,31 +148,56 @@ class LedgerViewModel : ViewModel() {
         }
     }
 
-    /** 刷新行情 + 跑一次阈值检查（方案1：打开时/下拉时） */
-    fun refresh(onDone: (String) -> Unit = {}) {
-        if (_state.value.refreshing) return
-        viewModelScope.launch {
+    /** 前台共用一次请求。手动刷新可以接管进行中的自动刷新，派息史永远不阻塞报价显示。 */
+    fun refresh(onDone: (String) -> Unit = ::toast) {
+        manualFeedback = onDone
+        if (activeRequest?.isActive == true) {
             _state.value = _state.value.copy(refreshing = true)
-            val n = runCatching { repo.refreshQuotes() }
-                .onFailure { android.util.Log.w("Zangu", "refreshQuotes 失败: ${it.message}") }
-                .getOrDefault(0)
-            android.util.Log.d("Zangu", "刷新行情拿到 $n 只")
-            runCatching {
-                val qs = repo.loadQuotes()
-                val ts = qs.values.map { it.tradeTime }.maxOrNull() ?: 0L
-                android.util.Log.d("Zangu", "行情时间戳=$ts -> " +
-                        java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss", java.util.Locale.US).format(java.util.Date(ts)) +
-                        " 本地现在=" + java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss", java.util.Locale.US).format(java.util.Date()))
+            return
+        }
+        requestQuotes()
+    }
+
+    private fun requestQuotes() {
+        if (activeRequest?.isActive == true) return
+        val exchange = state.value.exchange
+        startedAt = SystemClock.elapsedRealtime()
+        activeRequest = viewModelScope.launch {
+            _state.value = state.value.copy(checking = true, refreshing = manualFeedback != null)
+            try {
+                val result = try {
+                    repo.refreshQuotes(exchange)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    android.util.Log.w("Zangu", "刷新行情失败 ${e.javaClass.simpleName}")
+                    RefreshResult((state.value.items.map { it.code } + state.value.watch.map { it.code }).toSet(),
+                        emptySet(), emptySet(), emptySet(), System.currentTimeMillis())
+                }
+                if (exchange != state.value.exchange) return@launch
+                _state.value = state.value.copy(lastCheck = result)
+                if (result.received.isNotEmpty()) load()
+                manualFeedback?.invoke(result.summary())
+                val now = SystemClock.elapsedRealtime()
+                val pending = result.targets.filter { code ->
+                    val interval = if (state.value.divHist[code].isNullOrEmpty()) 600_000L else 21_600_000L
+                    (exchange != Exchange.CN || manualFeedback != null) &&
+                        (manualFeedback != null || now - (historyChecks[code] ?: -interval) >= interval)
+                }
+                if (pending.isNotEmpty() && historyTask?.isActive != true) historyTask = viewModelScope.launch {
+                    for (code in pending) {
+                        if (!isActive) break
+                        historyChecks[code] = now
+                        if (runCatching { repo.syncDivHist(code) }.getOrDefault(0) > 0) load()
+                    }
+                }
+                if (result.received.isNotEmpty()) viewModelScope.launch { scheduler.runCheckNow() }
+            } finally {
+                if (exchange == state.value.exchange) {
+                    manualFeedback = null
+                    _state.value = state.value.copy(checking = false, refreshing = false)
+                }
             }
-            // 补拉派息史（缺失的才拉，避免每次全量打接口）
-            runCatching {
-                repo.loadItems().forEach { repo.syncDivHist(it.code) }
-                repo.loadWatch().forEach { repo.syncDivHist(it.code) }
-            }
-            val hits = runCatching { scheduler.runCheckNow() }.getOrDefault(emptyList())
-            load()
-            _state.value = _state.value.copy(refreshing = false)
-            onDone(if (n > 0) "行情已更新 $n 只" + if (hits.isNotEmpty()) "，${hits.size} 只达阈值" else "" else "行情拉取失败，稍后再试")
         }
     }
 
@@ -150,26 +228,21 @@ class LedgerViewModel : ViewModel() {
         }
     }
 
-    /** 静默刷新行情（定时任务用，不弹 toast、不显示刷新中；仅交易时段、最多每分钟一次） */
-    fun refreshQuotesSilently() {
-        if (!MarketHours.isTrading()) return
-        val now = System.currentTimeMillis()
-        // 30 秒内不重复：挡住前后台切换造成的重复触发，但不影响「立即刷新后，下个分钟边界再刷」
-        if (now - lastSilentRefreshAt < 30_000L) return
-        if (silentRefreshing) return
-        lastSilentRefreshAt = now
-        silentRefreshing = true
-        viewModelScope.launch {
-            try {
-                val n = runCatching { repo.refreshQuotes() }
-                    .onFailure { android.util.Log.w("Zangu", "自动刷新行情失败: ${it.message}") }
-                    .getOrDefault(0)
-                android.util.Log.d("Zangu", "自动刷新行情拿到 $n 只")
-                load()
-            } finally {
-                silentRefreshing = false
-            }
+    /** 回到前台和标的变化时查一次，盘中每 15 秒，网络失败或缺数据时短间隔再试。 */
+    fun refreshQuotesSilently(resumed: Boolean = false) {
+        val st = state.value
+        if (st.loading || (st.items.none { it.isHolding } && st.watch.isEmpty())) return
+        val elapsed = SystemClock.elapsedRealtime() - startedAt
+        val failed = st.lastCheck?.missing?.isNotEmpty() == true
+        val trading = MarketHours.isTrading(Instant.now(), st.exchange)
+        val period = when {
+            resumed || st.lastCheck?.targets != (st.items.filter { it.isHolding }.map { it.code } + st.watch.map { it.code }).toSet() -> 1_500L
+            trading && failed -> 6_000L
+            trading -> 15_000L
+            failed -> 120_000L
+            else -> 900_000L
         }
+        if (elapsed >= period) requestQuotes()
     }
 
     fun toast(msg: String) { _state.value = _state.value.copy(toast = msg) }
@@ -187,119 +260,109 @@ class LedgerViewModel : ViewModel() {
         viewModelScope.launch {
             val name = repo.loadItems().firstOrNull { it.id == id }?.name ?: ""
             log("删除持仓 $name")
-            App.instance.db.itemDao().delete(id)
-            App.instance.db.lotDao().deleteByItem(id)
+            App.instance.db.withTransaction {
+                App.instance.db.itemDao().delete(id)
+                App.instance.db.lotDao().deleteByItem(id)
+            }
             load(); done()
         }
     }
 
-    /** 加仓：追加批次 + 重算加权成本（与网页版同一算法） */
-    /**
-     * 加仓。手续费计入成本（买入总投入 = 成交额 + 费），这样浮动盈亏才准。
-     */
     fun addPosition(
         item: LedgerItem, price: Double, qty: Double, dateRaw: String, fee: Double = 0.0,
         done: () -> Unit = {}
-    ) {
-        if (price <= 0 || qty <= 0) return
-        val date = com.zangu.ledger.ui.Fmt.date(dateRaw)
-        viewModelScope.launch {
-            val amount = price * qty
-            val cost = amount + fee.coerceAtLeast(0.0)
-            val newShares = item.shares + qty
-            val newCost = Calc.costAfterBuy(item.shares, item.cost, price, qty, fee)
-            val lots = item.lots.map { LotEntity(item.id, it.date, it.qty) } + LotEntity(item.id, date, qty)
-            repo.saveItem(toEntity(item, newShares, newCost), lots)
-            App.instance.db.tradeDao().insert(
-                com.zangu.ledger.data.local.TradeEntity(
-                    code = item.code, name = item.name, side = "buy", date = date,
-                    price = price, qty = qty, fee = fee.coerceAtLeast(0.0),
-                    netAmount = cost, costPrice = newCost, createdAt = System.currentTimeMillis()
-                )
-            )
-            log("加仓 ${item.name} ${Fmt.shares(qty)} 股 @${Fmt.price(price)}" +
-                    if (fee > 0) " 手续费 ${Fmt.money(fee)}" else "")
-            load(); done()
-        }
-    }
+    ) = saveTrade(TradeInput(item.code, item.name, item.market, false, price, qty,
+        Fmt.date(dateRaw), fee.coerceAtLeast(0.0))) { done() }
 
-    /** 减仓：按比例冲减成本，批次按最早优先扣减（红利税按批次算，先卖老的） */
-    /**
-     * 减仓。卖出净回款 = 成交额 - 手续费；已实现盈亏 = 净回款 - 卖出股数 × 当前成本价。
-     * 成本价不因卖出而变（批次按最早先卖扣减），与网页版一致。
-     */
     fun reducePosition(
         item: LedgerItem, price: Double, qty: Double, dateRaw: String, fee: Double = 0.0,
         done: (Double) -> Unit = {}
+    ) = saveTrade(TradeInput(item.code, item.name, item.market, true, price, qty,
+        Fmt.date(dateRaw), fee.coerceAtLeast(0.0)), done = done)
+
+    // 批量识别按唯一证券名请求，不能用会取消上一笔的输入框联想任务。
+    suspend fun exactStockCode(name: String): String? =
+        StockSearch.search(name, state.value.exchange).filter { it.name == name }.map { it.code }.distinct().singleOrNull()
+
+    fun saveBatch(
+        rows: List<ReviewedTrade>, confirmedDuplicates: Boolean,
+        onError: (String) -> Unit, done: () -> Unit
     ) {
-        if (qty <= 0) return
-        if (price < 0) return
-        val date = com.zangu.ledger.ui.Fmt.date(dateRaw)
-        val newShares = (item.shares - qty).coerceAtLeast(0.0)
         viewModelScope.launch {
-            var left = qty
-            val kept = ArrayList<LotEntity>()
-            item.lots.sortedBy { it.date }.forEach { lot ->
-                if (left <= 0) { kept.add(LotEntity(item.id, lot.date, lot.qty)); return@forEach }
-                val use = minOf(left, lot.qty)
-                left -= use
-                val remain = lot.qty - use
-                if (remain > 0) kept.add(LotEntity(item.id, lot.date, remain))
+            try {
+                repo.recordBatch(rows, confirmedDuplicates)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                onError(if (e is IllegalArgumentException) e.message ?: "请重新核对" else "保存失败，整批未入账")
+                load()
+                return@launch
             }
-            repo.saveItem(toEntity(item, newShares, item.cost), kept)
-
-            val amount = price * qty
-            val net = amount - fee.coerceAtLeast(0.0)
-            val realized = Calc.realizedPnl(price, qty, fee, item.cost)
-            App.instance.db.tradeDao().insert(
-                com.zangu.ledger.data.local.TradeEntity(
-                    code = item.code, name = item.name, side = "sell", date = date,
-                    price = price, qty = qty, fee = fee.coerceAtLeast(0.0),
-                    netAmount = net, costPrice = item.cost, createdAt = System.currentTimeMillis()
-                )
-            )
-            log("减仓 ${item.name} ${Fmt.shares(qty)} 股 @${Fmt.price(price)}" +
-                    if (fee > 0) " 手续费 ${Fmt.money(fee)}" else "")
-            load(); done(realized)
+            val sells = rows.count { it.trade.sell }
+            val message = "已记 ${rows.size} 笔 · 买入 ${rows.size - sells} 笔，卖出 $sells 笔"
+            load()
+            toast(message)
+            done()
+            updateDividendHistory(rows.filterNot { it.trade.sell }.map { it.trade.code })
         }
     }
 
-    fun updateItem(item: LedgerItem, name: String, cost: Double, target: Double, addYield: Double,
-                   note: String, startDateRaw: String, done: () -> Unit = {}) {
-        val startDate = com.zangu.ledger.ui.Fmt.date(startDateRaw)
+    fun saveTrade(
+        trade: TradeInput, allowNew: Boolean = false, allowDuplicate: Boolean = true,
+        onError: (String) -> Unit = ::toast, done: (Double) -> Unit
+    ) {
         viewModelScope.launch {
-            // 只有一个批次时，改「开始持有日期」要同步改批次日期，
-            // 否则红利税档还用老日期算，用户会觉得没生效
-            val lots = if (item.lots.size <= 1) {
-                item.lots.map { LotEntity(item.id, startDate, it.qty) }
-            } else {
-                item.lots.map { LotEntity(item.id, it.date, it.qty) }
+            val realized = try {
+                repo.recordTrade(trade, allowNew, allowDuplicate)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                onError(if (e is IllegalArgumentException) e.message ?: "请核对成交信息" else "保存失败，请重试")
+                return@launch
             }
-            repo.saveItem(
-                toEntity(item, item.shares, cost).copy(
-                    name = name, targetShares = target, addYield = addYield,
-                    note = note, startDate = startDate
-                ),
-                lots
-            )
-            load(); done()
+            load()
+            done(realized)
+            if (!trade.sell) updateDividendHistory(listOf(trade.code))
         }
     }
 
-    private fun toEntity(i: LedgerItem, shares: Double, cost: Double) = ItemEntity(
-        id = i.id, code = i.code, market = i.market, name = i.name,
-        shares = shares, cost = cost, manualPrice = i.manualPrice,
-        targetShares = i.targetShares, addShares = i.addShares,
-        note = i.note, startDate = i.startDate, planEvery = i.planEvery, addYield = i.addYield
-    )
+    suspend fun previewDeleteTrade(t: com.zangu.ledger.data.local.TradeEntity) = repo.previewDeleteTrade(t)
+
+    fun deleteTrade(preview: com.zangu.ledger.data.repo.TradeRemoval, keepHolding: Boolean,
+                    complete: (String?) -> Unit) {
+        viewModelScope.launch {
+            try {
+                scheduler.changingLedger { repo.deleteTrade(preview, keepHolding) }
+                load()
+                complete(null)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                load()
+                complete(if (e is IllegalArgumentException) e.message ?: "请重新核对这笔流水" else "删除失败，请稍后再试")
+            }
+        }
+    }
+
+    fun updateItem(item: LedgerItem, edited: LedgerItem, done: () -> Unit = {}) {
+        viewModelScope.launch {
+            val saved = repo.editHolding(item, edited)
+            load()
+            if (!saved) {
+                toast("持仓已变动，请重新打开后编辑")
+                return@launch
+            }
+            done()
+            if (edited.addYield > 0 && item.addYield != edited.addYield) updateDividendHistory(listOf(item.code))
+        }
+    }
 
     /** 填 6 位代码后自动补名称与现价（网页版 fiCode.blur 的行为） */
     fun fillByCode(code: String, done: (String, Double) -> Unit = { _, _ -> }) {
         viewModelScope.launch {
-            val market = if (code.firstOrNull() in listOf('6', '5', '9')) 1 else 0
+            val market = Exchange.market(code)
             val q = runCatching { App.instance.sources.quoteOne(code, market) }.getOrNull()
-            runCatching { App.instance.repo.syncDivHist(code) }
-            done(q?.name ?: code, q?.price ?: 0.0)
+            if (isActive && Exchange.from(code) == state.value.exchange) done(q?.name.orEmpty(), q?.price ?: 0.0)
         }
     }
 
@@ -309,13 +372,13 @@ class LedgerViewModel : ViewModel() {
     fun searchNames(keyword: String, done: (List<com.zangu.ledger.domain.model.Candidate>) -> Unit) {
         nameSearchJob?.cancel()
         val q = keyword.trim()
-        if (q.length < 2) {
+        if (q.length < 2 && state.value.exchange != Exchange.US || q.isEmpty()) {
             done(emptyList())
             return
         }
         nameSearchJob = viewModelScope.launch {
             val list = runCatching {
-                com.zangu.ledger.data.remote.StockSearch.search(q)
+                com.zangu.ledger.data.remote.StockSearch.search(q, state.value.exchange)
             }.getOrDefault(emptyList())
             if (!isActive) return@launch
             done(list)
@@ -330,26 +393,34 @@ class LedgerViewModel : ViewModel() {
     ) {
         val startDate = com.zangu.ledger.ui.Fmt.date(startDateRaw)
         viewModelScope.launch {
-            if (repo.loadItems().any { it.code == code }) { done(); return@launch }
             val id = "it_" + code + "_" + System.currentTimeMillis()
             val lots = if (shares > 0) listOf(LotEntity(id, startDate, shares)) else emptyList()
-            repo.deleteWatch(code)          // 已转成持仓，从观望表移除
-            repo.saveItem(
-                ItemEntity(
-                    id = id, code = code, market = market, name = name.ifBlank { code },
-                    shares = shares, cost = cost, manualPrice = manualPrice,
-                    targetShares = target, addShares = addShares, note = note,
-                    startDate = startDate, planEvery = planEvery, addYield = addYield
-                ),
-                lots
-            )
+            val added = App.instance.db.withTransaction {
+                if (App.instance.db.itemDao().byCode(code).isNotEmpty()) return@withTransaction false
+                repo.deleteWatch(code)
+                repo.saveItem(
+                    ItemEntity(
+                        id = id, code = code, market = market, name = name.ifBlank { code },
+                        shares = shares, cost = cost, manualPrice = manualPrice,
+                        targetShares = target, addShares = addShares, note = note,
+                        startDate = startDate, planEvery = planEvery, addYield = addYield
+                    ), lots
+                )
+                true
+            }
+            if (!added) {
+                toast("已有该持仓，请通过加仓记录买入")
+                load()
+                return@launch
+            }
             log("添加持仓 ${name.ifBlank { code }} ${Fmt.shares(shares)} 股 @${Fmt.price(cost)}")
             load(); done()
+            updateDividendHistory(listOf(code))
         }
     }
 
     /**
-     * 自动记分红（用户要求：持仓后派息默认入账，不弹窗不通知）。
+     * 自动记分红（持仓后派息默认入账，不弹窗不通知）。
      * 只在买入日之后、且没记过的才写入。
      */
     fun autoRecordDividends(silent: Boolean = true, done: (String) -> Unit = {}) {
@@ -365,20 +436,111 @@ class LedgerViewModel : ViewModel() {
         }
     }
 
-    /** 清空全部数据（网页版 resetAll，导入前/重来用） */
+    private val exchange = JsonExchangeImpl(App.instance.db, BuildConfig.VERSION_NAME)
+
+    private fun backupTask(label: String, task: suspend () -> Unit) {
+        if (_state.value.backupProgress != null) return
+        _state.value = _state.value.copy(backupProgress = label, backupPreview = null)
+        viewModelScope.launch {
+            try {
+                task()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                toast(if (e is IllegalArgumentException) e.message ?: "备份内容有误"
+                    else if (e is org.json.JSONException) "文件不是有效的账本备份"
+                    else "操作失败，请检查文件和可用空间")
+            } finally {
+                _state.value = _state.value.copy(backupProgress = null)
+            }
+        }
+    }
+
+    fun exportBackup(uri: Uri) = backupTask("正在导出备份…") {
+        withContext(Dispatchers.IO) {
+            val bytes = exchange.export(ExchangeFormat.JSON_V1)
+            val stream = requireNotNull(App.instance.contentResolver.openOutputStream(uri, "wt")) { "文件无法写入" }
+            stream.use { it.write(bytes) }
+        }
+        toast("备份已导出，包含成交流水")
+    }
+
+    fun previewBackup(uri: Uri) = backupTask("正在校验备份…") {
+        val preview = withContext(Dispatchers.IO) {
+            val stream = requireNotNull(App.instance.contentResolver.openInputStream(uri)) { "读不到文件" }
+            val bytes = stream.use { input ->
+                val out = java.io.ByteArrayOutputStream()
+                val block = ByteArray(16384)
+                while (true) {
+                    val n = input.read(block)
+                    if (n < 0) break
+                    require(out.size() + n <= 16 * 1024 * 1024) { "文件超过 16 MB，请检查是否为账本备份" }
+                    out.write(block, 0, n)
+                }
+                out.toByteArray()
+            }
+            BackupReader.parse(bytes)
+        }
+        _state.value = _state.value.copy(backupPreview = preview)
+    }
+
+    fun cancelRestore() { _state.value = _state.value.copy(backupPreview = null) }
+
+    fun confirmRestore() {
+        val backup = _state.value.backupPreview ?: return
+        backupTask("正在恢复账本…") {
+            val result = scheduler.changingLedger { exchange.restore(backup) }
+            val message = "已恢复 ${result.items} 只持仓、${result.dividends} 笔分红" +
+                (result.trades?.let { "、$it 笔成交" } ?: "，原流水已保留")
+            log(message)
+            load()
+            toast(message)
+        }
+    }
+
+    /** 用户在设置页明确确认清空时，连同旧成交流水一起清空。 */
     fun resetAll(done: () -> Unit = {}) {
         viewModelScope.launch {
-            App.instance.db.itemDao().clear()
-            App.instance.db.lotDao().clear()
-            App.instance.db.watchDao().clear()
-            App.instance.db.dividendDao().clear()
-            App.instance.db.divHistDao().clear()
-            App.instance.db.quoteDao().clear()
-            App.instance.db.opLogDao().clear()
-            App.instance.db.cfgDao().put(com.zangu.ledger.data.local.CfgEntity())
+            val db = App.instance.db
+            scheduler.changingLedger { db.withTransaction {
+                db.notifyLogDao().clear()
+                db.itemDao().clear()
+                db.lotDao().clear()
+                db.watchDao().clear()
+                db.dividendDao().clear()
+                db.divHistDao().clear()
+                db.quoteDao().clear()
+                db.opLogDao().clear()
+                db.tradeDao().clear()
+                db.cfgDao().put(com.zangu.ledger.data.local.CfgEntity())
+            } }
             App.instance.tombstones.clear()
             load(); done()
         }
+    }
+
+    fun setThreshold(id: String, code: String, watch: Boolean, threshold: Double) {
+        viewModelScope.launch {
+            val ok = repo.setThreshold(id, code, watch, threshold)
+            load()
+            toast(when {
+                !ok -> "标的已变动，请重新选择"
+                threshold == 0.0 -> "已关闭该标的提醒"
+                else -> "已设为 ≥${Fmt.threshold(threshold)}%"
+            })
+            if (ok && threshold > 0) updateDividendHistory(listOf(code))
+        }
+    }
+
+    private suspend fun updateDividendHistory(codes: List<String>) {
+        var updated = false
+        for (code in codes.distinct()) {
+            if (_state.value.divHist[code].isNullOrEmpty()) {
+                val count = runCatching { repo.syncDivHist(code) }.getOrDefault(0)
+                if (count > 0) updated = true
+            }
+        }
+        if (updated) load()
     }
 
     // ---------- 写入：观望 ----------
@@ -434,7 +596,7 @@ class LedgerViewModel : ViewModel() {
     fun syncDivHist(done: (String) -> Unit = {}) {
         viewModelScope.launch {
             var total = 0
-            val codes = (repo.loadItems().map { it.code } + repo.loadWatch().map { it.code }).distinct()
+            val codes = (state.value.items.map { it.code } + state.value.watch.map { it.code }).distinct()
             codes.forEach { c -> total += runCatching { repo.syncDivHist(c) }.getOrDefault(0) }
             load()
             done(if (total > 0) "已同步 $total 条派息记录" else "没取到派息数据，检查网络")
@@ -471,8 +633,8 @@ class LedgerViewModel : ViewModel() {
             return
         }
         searchJob = viewModelScope.launch {
-            val list = runCatching { com.zangu.ledger.data.remote.StockSearch.search(keyword) }.getOrDefault(emptyList())
-            if (_state.value.searchKeyword != keyword) return@launch      // 丢弃过期结果
+            val list = runCatching { com.zangu.ledger.data.remote.StockSearch.search(keyword, state.value.exchange) }.getOrDefault(emptyList())
+            if (!kotlinx.coroutines.currentCoroutineContext().isActive || _state.value.searchKeyword != keyword) return@launch      // 丢弃过期结果
             _state.value = _state.value.copy(candidates = list.map { it.copy(loading = true) }, searching = false)
             enrichCandidates(list.map { it.code }, keyword)
         }
@@ -482,11 +644,11 @@ class LedgerViewModel : ViewModel() {
     private suspend fun enrichCandidates(codes: List<String>, keyword: String) {
         if (codes.isEmpty()) return
         val pairs = codes.map { c ->
-            val m = if (c.first() in "659") 1 else 0
+            val m = Exchange.market(c)
             c to m
         }
         runCatching { App.instance.sources.quotes(pairs) }.getOrNull()?.let { got ->
-            if (_state.value.searchKeyword != keyword) return
+            if (!kotlinx.coroutines.currentCoroutineContext().isActive || _state.value.searchKeyword != keyword) return
             _state.value = _state.value.copy(candidates = _state.value.candidates.map { c ->
                 got[c.code]?.let { q -> c.copy(price = q.price) } ?: c
             })
@@ -495,7 +657,7 @@ class LedgerViewModel : ViewModel() {
             runCatching { App.instance.repo.syncDivHist(code) }
             // 观望股不在持仓表里，不能用 statsOf（它只查 item 表）；改用 dpsOf
             val dps = runCatching { App.instance.repo.dpsOf(code) }.getOrDefault(0.0)
-            if (_state.value.searchKeyword != keyword) return
+            if (!kotlinx.coroutines.currentCoroutineContext().isActive || _state.value.searchKeyword != keyword) return
             _state.value = _state.value.copy(candidates = _state.value.candidates.map { c ->
                 if (c.code == code) c.copy(dps = dps, loading = false) else c
             })
@@ -518,6 +680,7 @@ class LedgerViewModel : ViewModel() {
         viewModelScope.launch {
             val existItems = repo.loadItems().map { it.code }.toSet()
             val existWatch = repo.loadWatch().map { it.code }.toSet()
+            val added = mutableListOf<String>()
             var n = 0
             _state.value.candidates.filter { it.code in sel }.forEach { c ->
                 if (c.code in existItems || c.code in existWatch) return@forEach
@@ -528,27 +691,33 @@ class LedgerViewModel : ViewModel() {
                     )
                 )
                 n++
+                added += c.code
             }
             _state.value = _state.value.copy(selectedCodes = emptySet(), searchKeyword = "", candidates = emptyList())
             load()
             done(if (n > 0) "已加入观望 $n 只" else "选中的都已在持仓或观望里了")
+            updateDividendHistory(added)
         }
     }
 
     fun clearSearch() {
         searchJob?.cancel()
-        _state.value = _state.value.copy(searchKeyword = "", candidates = emptyList(), searching = false)
+        _state.value = _state.value.copy(searchKeyword = "", candidates = emptyList(), searching = false, selectedCodes = emptySet())
     }
 
     // ---------- 配置 ----------
     fun saveCfg(monthGoal: Double? = null, annualExpense: Double? = null, taxDefault: Double? = null) {
+        val board = state.value.exchange
         viewModelScope.launch {
-            val c = repo.cfg()
-            repo.saveCfg(c.copy(
-                monthGoal = monthGoal ?: c.monthGoal,
-                annualExpense = annualExpense ?: c.annualExpense,
-                taxDefault = taxDefault ?: c.taxDefault
-            ))
+            App.instance.db.withTransaction {
+                val c = repo.cfg()
+                val cfg = c.forMarket(board)
+                repo.saveCfg(c.withMarket(board, cfg.copy(
+                    monthGoal = monthGoal ?: cfg.monthGoal,
+                    annualExpense = annualExpense ?: cfg.annualExpense,
+                    taxDefault = taxDefault ?: cfg.taxDefault
+                )))
+            }
             load()
         }
     }

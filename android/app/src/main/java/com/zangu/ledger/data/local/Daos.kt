@@ -22,6 +22,9 @@ interface ItemDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertAll(items: List<ItemEntity>)
 
+    @Query("SELECT * FROM item WHERE code = :code")
+    suspend fun byCode(code: String): List<ItemEntity>
+
     @Query("DELETE FROM item WHERE id = :id")
     suspend fun delete(id: String)
 
@@ -29,6 +32,9 @@ interface ItemDao {
     suspend fun clear()
 
     /* 按 code 匹配（一个标的只有一条持仓记录），调用方传的是股票代码 */
+    @Query("UPDATE item SET addYield = :threshold WHERE id = :id AND code = :code")
+    suspend fun setThreshold(id: String, code: String, threshold: Double): Int
+
     @Query("UPDATE item SET sortIndex = :idx WHERE code = :code")
     suspend fun setSort(code: String, idx: Int)
 }
@@ -43,6 +49,9 @@ interface LotDao {
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertAll(lots: List<LotEntity>)
+
+    @Query("SELECT * FROM lot WHERE itemId = :itemId ORDER BY date ASC")
+    suspend fun forItem(itemId: String): List<LotEntity>
 
     @Query("DELETE FROM lot WHERE itemId = :itemId")
     suspend fun deleteByItem(itemId: String)
@@ -59,6 +68,9 @@ interface WatchDao {
     @Query("SELECT * FROM watch ORDER BY CASE WHEN sortIndex < 0 THEN 999999 ELSE sortIndex END ASC, code ASC")
     suspend fun all(): List<WatchEntity>
 
+    @Query("SELECT * FROM watch WHERE code = :code LIMIT 1")
+    suspend fun byCode(code: String): WatchEntity?
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsert(w: WatchEntity)
 
@@ -71,12 +83,18 @@ interface WatchDao {
     @Query("DELETE FROM watch")
     suspend fun clear()
 
+    @Query("UPDATE watch SET addYield = :threshold WHERE id = :id AND code = :code")
+    suspend fun setThreshold(id: String, code: String, threshold: Double): Int
+
     @Query("UPDATE watch SET sortIndex = :idx WHERE code = :code")
     suspend fun setSort(code: String, idx: Int)
 }
 
 @Dao
 interface DividendDao {
+    @Query("SELECT * FROM dividend WHERE code = :code")
+    suspend fun byCode(code: String): List<DividendEntity>
+
     @Query("SELECT * FROM dividend ORDER BY payDate DESC")
     fun observeAll(): Flow<List<DividendEntity>>
 
@@ -143,6 +161,16 @@ interface CfgDao {
 
 @Dao
 interface NotifyLogDao {
+    @Query("SELECT * FROM notify_log WHERE date >= :from")
+    suspend fun since(from: String): List<NotifyLogEntity>
+
+    @Query("SELECT * FROM notify_log ORDER BY notifiedAt DESC, date ASC, code ASC LIMIT 30")
+    fun recent(): Flow<List<NotifyLogEntity>>
+
+    @Query("DELETE FROM notify_log")
+    suspend fun clear()
+
+
     @Query("SELECT * FROM notify_log WHERE date = :date")
     suspend fun byDate(date: String): List<NotifyLogEntity>
 
@@ -165,20 +193,35 @@ interface OpLogDao {
     @Query("DELETE FROM op_log WHERE date < :before")
     suspend fun purgeBefore(before: String)
 
+    @Query("DELETE FROM op_log WHERE id = (SELECT id FROM op_log WHERE createdAt BETWEEN :at AND :at + 5000 AND (instr(text, :prefix) = 1 OR instr(text, '截图记账 · ') = 1) ORDER BY createdAt LIMIT 1)")
+    suspend fun removeLegacyTradeLog(at: Long, prefix: String)
+
     @Query("DELETE FROM op_log")
     suspend fun clear()
 }
 
 @Dao
 interface TradeDao {
-    @Query("SELECT * FROM trade WHERE code = :code ORDER BY date DESC, id DESC")
+    @Query("SELECT * FROM trade WHERE code = :code ORDER BY date DESC, executionTime DESC, id DESC")
     suspend fun byCode(code: String): List<TradeEntity>
 
-    @Query("SELECT * FROM trade ORDER BY date DESC, id DESC")
+    @Query("SELECT * FROM trade ORDER BY date DESC, executionTime DESC, id DESC")
     suspend fun all(): List<TradeEntity>
+
+    @Query("SELECT * FROM trade WHERE code=:code AND date=:date AND side=:side AND price=:price AND qty=:qty")
+    suspend fun candidates(code: String, date: String, side: String, price: Double, qty: Double): List<TradeEntity>
+
+    @Insert
+    suspend fun insertAll(rows: List<TradeEntity>)
 
     @Insert
     suspend fun insert(t: TradeEntity): Long
+
+    @androidx.room.Update
+    suspend fun updateAll(rows: List<TradeEntity>): Int
+
+    @Query("DELETE FROM trade WHERE id = :id AND code = :code")
+    suspend fun deleteOne(id: Long, code: String): Int
 
     @Query("DELETE FROM trade WHERE code = :code")
     suspend fun deleteByCode(code: String)

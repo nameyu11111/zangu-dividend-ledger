@@ -20,7 +20,7 @@ import java.util.Locale
  * - 税额 = 税前 - 税后到账
  * - 按到账日期所属年度汇总
  */
-class TaxReport(private val db: AppDatabase) {
+class TaxReport(private val db: AppDatabase, private val market: com.zangu.ledger.domain.model.Exchange = com.zangu.ledger.domain.model.Exchange.CN) {
 
     data class Row(
         val year: String,
@@ -46,6 +46,7 @@ class TaxReport(private val db: AppDatabase) {
     )
 
     fun loadRows(): List<Row> = runBlocking { db.dividendDao().all() }
+        .filter { com.zangu.ledger.domain.model.Exchange.from(it.code) == market }
         .sortedWith(compareBy({ it.payDate }, { it.code }))
         .map { d ->
             val gross = d.perShare * d.shares
@@ -78,7 +79,7 @@ class TaxReport(private val db: AppDatabase) {
 
     fun csv(rows: List<Row> = loadRows()): ByteArray {
         val sb = StringBuilder("\uFEFF")
-        sb.append("年度红利税报告\n")
+        sb.append("年度红利税报告 · ${market.title} ${market.currency}\n")
         sb.append("生成时间,").append(stamp()).append('\n')
         sb.append('\n')
         sb.append("年度汇总\n")
@@ -94,7 +95,7 @@ class TaxReport(private val db: AppDatabase) {
             sb.append(
                 listOf(
                     r.year, r.code, r.name, r.payDate, r.exDate,
-                    num(r.perShare, 4), num(r.shares, 0), money(r.gross),
+                    num(r.perShare, 4), java.math.BigDecimal.valueOf(r.shares).stripTrailingZeros().toPlainString(), money(r.gross),
                     num(r.taxRate, 2), money(r.tax), money(r.net), r.source
                 ).joinToString(",") { escape(it.toString()) }
             ).append('\n')
@@ -125,7 +126,7 @@ class TaxReport(private val db: AppDatabase) {
             page = p
             val c = p.canvas
             c.drawColor(Color.WHITE)
-            c.drawText("攒股收息 · 年度红利税报告", 32f, 38f, titlePaint)
+            c.drawText("攒股收息 · 年度红利税报告 · ${market.title} ${market.currency}", 32f, 38f, titlePaint)
             if (title.isNotBlank()) c.drawText(title, 32f, 58f, sectionPaint)
             c.drawText("生成时间 ${stamp()}", 32f, 75f, smallPaint)
         }

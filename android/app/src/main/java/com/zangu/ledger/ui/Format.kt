@@ -81,7 +81,7 @@ object Fmt {
     fun signedPct(v: Double?): String = if (v == null) "—" else (if (v >= 0) "+" else "") + pct(v)
 
     fun shares(v: Double): String =
-        if (v % 1.0 == 0.0) money0.format(v) else money2.format(v)
+        if (v % 1.0 == 0.0) money0.format(v) else DecimalFormat("#,##0.########").format(v)
 
     /** 去掉整数字符串结尾的多余 .00 / .0 */
     private fun trim(s: String): String = s.trimEnd('0').trimEnd('.')
@@ -93,7 +93,7 @@ object Fmt {
     fun toNum(text: String): Double? {
         val clean = text.replace(",", "").replace("，", "").replace(" ", "").trim()
         if (clean.isEmpty()) return null
-        return clean.toDoubleOrNull()
+        return clean.toDoubleOrNull()?.takeIf { it.isFinite() }
     }
 
     /**
@@ -112,9 +112,9 @@ object Fmt {
 
     /** 回填输入框用：不带千分位，保证能被 toNum 直接解析 */
     fun inputNum(v: Double): String =
-        if (v % 1.0 == 0.0) v.toLong().toString() else String.format(Locale.US, "%.4f", v).trimEnd('0').trimEnd('.')
+        if (v % 1.0 == 0.0) v.toLong().toString() else String.format(Locale.US, "%.8f", v).trimEnd('0').trimEnd('.')
 
     /** 阈值这类整数优先显示（5 而不是 5.0） */
     fun threshold(v: Double): String =
-        if (v % 1.0 == 0.0) v.toInt().toString() else String.format(Locale.US, "%.1f", v)
+        if (v.isFinite()) java.math.BigDecimal.valueOf(v).stripTrailingZeros().toPlainString() else "—"
 }

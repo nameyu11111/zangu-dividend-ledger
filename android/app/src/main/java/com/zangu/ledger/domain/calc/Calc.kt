@@ -6,6 +6,7 @@ import com.zangu.ledger.domain.model.UpcomingDividend
 import com.zangu.ledger.domain.model.ItemStats
 import com.zangu.ledger.domain.model.LedgerItem
 import com.zangu.ledger.domain.model.Quote
+import com.zangu.ledger.domain.model.Exchange
 import com.zangu.ledger.domain.model.TaxBuckets
 import com.zangu.ledger.domain.model.Totals
 import com.zangu.ledger.domain.model.WatchItem
@@ -22,7 +23,9 @@ import kotlin.math.min
  */
 object Calc {
 
-    private val YMD = SimpleDateFormat("yyyy-MM-dd", Locale.US)
+    // UI 与后台提醒会并发计算；SimpleDateFormat 不能跨线程共用。
+    private val formats = ThreadLocal.withInitial { SimpleDateFormat("yyyy-MM-dd", Locale.US) }
+    private val YMD get() = requireNotNull(formats.get())
 
     fun daysBetween(from: String, to: Date = Date()): Int? {
         val d = runCatching { YMD.parse(from) }.getOrNull() ?: return null
@@ -53,6 +56,7 @@ object Calc {
 
     /** 按各批次持有天数加权，得到该标的的综合税后系数（1 - 平均税率） */
     fun afterTaxFactor(item: LedgerItem, at: Date = Date()): Double {
+        if (Exchange.from(item.code) != Exchange.CN) return 1.0 - item.estimatedTax.coerceIn(0.0, 100.0) / 100.0
         if (item.lots.isEmpty() || item.shares <= 0) return 1.0
         val b = taxBuckets(item, at)
         val total = b.short + b.mid + b.long
@@ -66,6 +70,7 @@ object Calc {
      * 没有批次数据时按全部免税算（与 [afterTaxFactor] 的兜底一致）。
      */
     fun afterTaxDiv(item: LedgerItem, at: Date, perShare: Double): Double {
+        if (Exchange.from(item.code) != Exchange.CN) return perShare * item.shares * afterTaxFactor(item, at)
         if (item.lots.isEmpty()) return perShare * item.shares
         val b = taxBuckets(item, at)
         return perShare * (b.short * 0.8 + b.mid * 0.9 + b.long)
@@ -112,8 +117,8 @@ object Calc {
             pnl = mv - cb,
             pnlPct = if (cb > 0) (mv - cb) / cb else null,
             dps = dps,
-            yieldOnCost = if (item.cost > 0) dps / item.cost else null,
-            yieldOnPrice = if (price > 0) dps / price else null,
+            yieldOnCost = if (item.cost > 0 && (divHist.isNotEmpty() || mine.isNotEmpty())) dps / item.cost else null,
+            yieldOnPrice = if (price > 0 && (divHist.isNotEmpty() || mine.isNotEmpty())) dps / price else null,
             paidThisYear = paidYear,
             paidTotal = paidAll,
             holdDays = if (item.startDate.isNotBlank()) daysBetween(item.startDate, at) else null,
@@ -203,8 +208,9 @@ object Calc {
         // 注意：不要用 it 当循环变量名，会和 forEach 的隐式参数冲突
         for (item in items) {
             val th = item.addYield
-            if (th <= 0) continue
+            if (th <= 0 || !item.isHolding) continue
             val s = stats(item, quotes[item.code], dividends, divHist[item.code] ?: emptyList(), at)
+            if (s.priceSource == "按成本") continue
             val y = s.yieldOnPrice ?: continue
             if (y * 100 >= th) {
                 hits.add(YieldHit(item.code, item.name, s.price, s.dps, y, th, false))
@@ -227,7 +233,7 @@ object Calc {
 
     // ---------- 逐笔派息预估（对齐网页版 forecast / yearLeft / nextYearData） ----------
 
-    private val YMD_STRICT = SimpleDateFormat("yyyy-MM-dd", Locale.US).apply { isLenient = false }
+    private val YMD_STRICT get() = SimpleDateFormat("yyyy-MM-dd", Locale.US).apply { isLenient = false }
 
     /** 是否是真实存在的 yyyy-MM-dd 日期（表单校验用） */
     fun isValidDate(s: String): Boolean {

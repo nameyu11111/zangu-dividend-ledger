@@ -1,5 +1,8 @@
 package com.zangu.ledger
 
+import android.content.Intent
+import androidx.compose.runtime.mutableStateOf
+import com.zangu.ledger.data.notify.LocalNotifier
 import android.os.Build
 import android.os.Bundle
 import android.view.Display
@@ -15,19 +18,34 @@ import com.zangu.ledger.ui.theme.ZanguTheme
  * 后续如果需要接收外部 App 传来的股票代码，在这里处理 intent 并把参数交给 AppRoot。
  */
 class MainActivity : ComponentActivity() {
+    private val reminders = mutableStateOf<Boolean?>(null)
+
+    private fun handleReminder(intent: Intent) {
+        when (intent.action) {
+            LocalNotifier.OPEN_CENTER -> reminders.value = true
+            LocalNotifier.OPEN_SETTINGS -> reminders.value = false
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        handleReminder(intent)
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (savedInstanceState == null) handleReminder(intent)
         applyMaxRefreshRate()
         enableEdgeToEdge()
         setContent {
             ZanguTheme {
-                AppRoot()
+                AppRoot(reminderHistory = reminders.value, onHandled = { reminders.value = null })
             }
         }
     }
 
     /**
-     * 申请屏幕最高刷新率（小米 15 为 120Hz）。
+     * 申请屏幕最高刷新率。
      *
      * 做法：遍历当前显示支持的所有模式，选刷新率最高的那个，把它设为 preferredDisplayModeId。
      * 为什么不用 preferredRefreshRate：部分机型（含澎湃 OS）对浮点值不生效，按 modeId 指定更可靠。

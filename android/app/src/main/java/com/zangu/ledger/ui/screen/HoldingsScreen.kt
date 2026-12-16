@@ -1,5 +1,14 @@
 package com.zangu.ledger.ui.screen
 
+import com.zangu.ledger.domain.model.Exchange
+import com.zangu.ledger.ui.components.LocalExchange
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -12,6 +21,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.automirrored.outlined.ReceiptLong
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -20,6 +30,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
@@ -51,29 +62,48 @@ import java.util.Locale
  * S4 持仓页（对齐网页版 viewHoldings）：
  * - 卡片：名称/代码、成本(含成本股息率)、现价(含现价股息率)、持有天数、市值、盈亏、攒股进度
  * - 展开：收息/交易 KPI（与上方卡片不重复）+ 红利税分档 + 加仓/减仓/拉分红/编辑
- * - 顶部：＋添加持仓
+ * - 顶部：流水、截图记账、添加持仓
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun HoldingsScreen(vm: LedgerViewModel) {
     val st by vm.state.collectAsState()
     var expanded by remember { mutableStateOf<Set<String>>(emptySet()) }
     var sheet by remember { mutableStateOf<String?>(null) }
+    val tradesByCode = remember(st.trades) { st.trades.groupBy { it.code } }
 
+    val compact = LocalConfiguration.current.screenWidthDp < 190 + 130 * LocalDensity.current.fontScale
     Column(Modifier.fillMaxSize()) {
-        Row(
+        FlowRow(
             Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically
+            verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
+            TextButton(
+                onClick = { sheet = "history" },
+                modifier = Modifier.height(40.dp),
+                contentPadding = PaddingValues(horizontal = 4.dp),
+                colors = ButtonDefaults.textButtonColors(contentColor = Palette.Primary)
+            ) {
+                if (!compact) {
+                    Icon(Icons.AutoMirrored.Outlined.ReceiptLong, null, Modifier.size(17.dp))
+                    Spacer(Modifier.width(5.dp))
+                }
+                Text("成交流水", fontWeight = FontWeight.SemiBold, fontSize = 13.sp, maxLines = 1)
+            }
             Spacer(Modifier.weight(1f))
+            ScreenshotEntry(vm, st, compact)
+            Spacer(Modifier.width(if (compact) 6.dp else 10.dp))
             Button(
                 onClick = { sheet = "new" },
                 modifier = Modifier.height(40.dp),
                 shape = RoundedCornerShape(12.dp),
-                contentPadding = PaddingValues(horizontal = 14.dp),
-                colors = ButtonDefaults.buttonColors(containerColor = Palette.Primary)
+                contentPadding = PaddingValues(horizontal = if (compact) 10.dp else 14.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = Palette.PrimarySoft, contentColor = Palette.Primary)
             ) {
-                Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(16.dp))
-                Spacer(Modifier.width(4.dp))
+                if (!compact) {
+                    Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(4.dp))
+                }
                 Text("添加", fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
             }
         }
@@ -104,35 +134,38 @@ fun HoldingsScreen(vm: LedgerViewModel) {
                     val open = item.id in expanded
                     HoldingCard(
                         item = item, stats = stats, open = open,
-                        trades = st.trades.filter { it.code == item.code },
+                        trades = tradesByCode[item.code].orEmpty(),
                         onToggle = {
                             expanded = if (open) expanded - item.id else expanded + item.id
                         },
                         onAdd = { sheet = "add:${item.id}" },
                         onReduce = { sheet = "reduce:${item.id}" },
-                        onPull = { vm.autoRecordDividends(silent = false) { m -> vm.toast(m) } },
+                        onPull = { if (st.exchange == Exchange.CN) vm.autoRecordDividends(false, vm::toast) else vm.syncDivHist(vm::toast) },
                         onEdit = { sheet = "edit:${item.id}" }
                     )
                 }
-                if (st.logs.isNotEmpty()) {
+                if (st.trades.isNotEmpty()) {
                     item {
-                        SectionHead("最近操作")
-                        CardBox {
-                            st.logs.forEachIndexed { i, l ->
-                                Row(
-                                    Modifier.fillMaxWidth().padding(vertical = 7.dp),
-                                    horizontalArrangement = Arrangement.SpaceBetween
-                                ) {
-                                    Text(
-                                        l.text, fontSize = 12.sp, color = Palette.Ink2,
-                                        modifier = Modifier.weight(1f), lineHeight = 17.sp
-                                    )
-                                    Text(
-                                        Fmt.date(l.date).take(10).drop(5),
-                                        style = NumStyle.copy(fontSize = 11.sp), color = Palette.Sub
-                                    )
+                        SectionHead("最近成交") {
+                            TextButton(onClick = { sheet = "history" }) {
+                                Text("全部 ${st.trades.size} 笔  ›", fontSize = 12.sp)
+                            }
+                        }
+                        CardBox(onClick = { sheet = "history" }) {
+                            st.trades.take(4).forEachIndexed { i, trade ->
+                                if (i > 0) HorizontalDivider(color = Palette.Line.copy(alpha = 0.7f))
+                                Row(Modifier.fillMaxWidth().padding(vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically) {
+                                    val sale = trade.side == "sell"
+                                    Text(if (sale) "卖出" else "买入", color = if (sale) Palette.Down else Palette.Up,
+                                        fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                                    Spacer(Modifier.width(10.dp))
+                                    Column(Modifier.weight(1f)) {
+                                        Text(trade.name, fontSize = 13.sp, color = Palette.Ink)
+                                        Text("${trade.date} · ${Fmt.shares(trade.qty)} 股", fontSize = 11.sp, color = Palette.Sub)
+                                    }
+                                    Amount((if (sale) "+" else "−") + Fmt.money(trade.netAmount), size = 14)
                                 }
-                                if (i < st.logs.size - 1) HorizontalDivider(color = Palette.Line.copy(alpha = 0.7f))
                             }
                         }
                     }
@@ -143,6 +176,7 @@ fun HoldingsScreen(vm: LedgerViewModel) {
     }
 
     when {
+        sheet == "history" -> TradeHistorySheet(vm, st.trades) { sheet = null }
         sheet == "new" -> ItemFormSheet(vm, null) { sheet = null }
         sheet?.startsWith("add:") == true ->
             st.items.firstOrNull { it.id == sheet!!.removePrefix("add:") }
@@ -168,77 +202,61 @@ private fun HoldingCard(
     onPull: () -> Unit,
     onEdit: () -> Unit
 ) {
-    val pnlColor = if (stats.pnl >= 0) Palette.Up else Palette.Down
+    val compactCard = LocalConfiguration.current.screenWidthDp < 82 + 245 * LocalDensity.current.fontScale
+    val priced = stats.priceSource != "按成本"
+    val angle by animateFloatAsState(if (open) 180f else 0f, tween(215), label = "持仓展开箭头")
+    val pnlColor = when {
+        !priced || stats.pnl == 0.0 -> Palette.Sub
+        stats.pnl > 0 -> Palette.Up
+        else -> Palette.Down
+    }
     CardBox(onClick = onToggle) {
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Top) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(
-                        item.name, fontSize = 15.5.sp, fontWeight = FontWeight.Bold, color = Palette.Ink,
-                        maxLines = 1, overflow = TextOverflow.Ellipsis
-                    )
-                    Text(
-                        item.code,
-                        fontSize = 10.5.sp,
-                        color = Palette.Sub,
-                        modifier = Modifier
-                            .padding(start = 7.dp)
-                            .background(Palette.Panel, RoundedCornerShape(5.dp))
-                            .padding(horizontal = 5.dp, vertical = 2.dp)
-                    )
-                }
-                if (item.targetShares <= 0) {
-                    Spacer(Modifier.height(4.dp))
-                    Text("${Fmt.shares(item.shares)} 股", style = NumStyle.copy(fontSize = 11.5.sp), color = Palette.Sub)
-                }
-                Spacer(Modifier.height(4.dp))
-                Text(
-                    "成本 ${Fmt.price(item.cost)}" + (if (stats.yieldOnCost != null) "（${Fmt.pct(stats.yieldOnCost, 2)}）" else ""),
-                    style = NumStyle.copy(fontSize = 11.5.sp), color = Palette.Sub
-                )
+                Text(item.name, fontSize = 17.sp, fontWeight = FontWeight.Bold, color = Palette.Ink,
+                    maxLines = 2, overflow = TextOverflow.Ellipsis)
                 Spacer(Modifier.height(3.dp))
-                Text(
-                    "现价 " + when (stats.priceSource) {
-                        "行情" -> Fmt.price(stats.price) +
-                                (if (stats.yieldOnPrice != null) "（${Fmt.pct(stats.yieldOnPrice, 2)}）" else "")
-                        "手动" -> Fmt.price(stats.price) + "（手动" +
-                                (if (stats.yieldOnPrice != null) "，${Fmt.pct(stats.yieldOnPrice, 2)}" else "") + "）"
-                        else -> "—"
-                    },
-                    style = NumStyle.copy(fontSize = 11.5.sp), color = Palette.Sub
-                )
+                if (!compactCard) Text("${item.code}  ·  ${Fmt.shares(item.shares)} 股", fontSize = 12.sp, color = Palette.Sub)
             }
-            Column(horizontalAlignment = Alignment.End) {
-                stats.holdDays?.let {
-                    Text(
-                        if (it <= 0) "今天" else "持有 $it 天",
-                        fontSize = 10.5.sp,
-                        color = Palette.PrimaryDeep,
-                        modifier = Modifier
-                            .padding(bottom = 5.dp)
-                            .background(Palette.PrimarySoft, RoundedCornerShape(7.dp))
-                            .padding(horizontal = 7.dp, vertical = 3.dp)
-                    )
-                }
-                Text(
-                    Fmt.moneyInt(stats.marketValue),
-                    style = NumStyle.copy(fontSize = 16.sp, fontWeight = FontWeight.Bold), color = Palette.Ink
-                )
-                Spacer(Modifier.height(4.dp))
-                Text(
-                    Fmt.signed(stats.pnl),
-                    style = NumStyle.copy(fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold),
-                    color = pnlColor,
-                    modifier = Modifier
-                        .background(if (stats.pnl >= 0) Palette.UpSoft else Palette.DownSoft, RoundedCornerShape(7.dp))
-                        .padding(horizontal = 7.dp, vertical = 3.dp)
-                )
-                Icon(
-                    Icons.Filled.KeyboardArrowDown,
-                    contentDescription = if (open) "收起" else "展开",
-                    tint = Palette.Sub,
-                    modifier = Modifier.padding(top = 3.dp).size(17.dp).rotate(if (open) 180f else 0f)
-                )
+            (stats.holdDays ?: if (!item.isHolding) 0 else null)?.let {
+                Text(if (!item.isHolding) "已清仓" else if (it <= 0) "今天持有" else "持有 $it 天", fontSize = 11.sp,
+                    color = Palette.Primary, modifier = Modifier.background(Palette.PrimarySoft,
+                        RoundedCornerShape(7.dp)).padding(horizontal = 8.dp, vertical = 4.dp))
+            }
+            Spacer(Modifier.width(8.dp))
+            Icon(Icons.Filled.KeyboardArrowDown, if (open) "收起" else "展开",
+                tint = Palette.Sub, modifier = Modifier.size(20.dp).rotate(angle))
+        }
+        if (compactCard) Text("${item.code} · ${Fmt.shares(item.shares)} 股", fontSize = 12.sp, color = Palette.Sub)
+        HorizontalDivider(Modifier.padding(vertical = 12.dp), color = Palette.Line)
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+            Column(Modifier.weight(1f)) {
+                Text(if (priced) "市值（${LocalExchange.current.unit}）" else if (compactCard) "按成本估值" else "按成本估值（${LocalExchange.current.unit}）", fontSize = 12.sp, color = Palette.Sub)
+                Spacer(Modifier.height(3.dp))
+                Amount(Fmt.money(stats.marketValue), size = 19)
+            }
+            Column(Modifier.weight(1f), horizontalAlignment = Alignment.End) {
+                Text(if (compactCard) "浮盈亏（${LocalExchange.current.unit}）" else "持仓浮盈亏（${LocalExchange.current.unit}）", fontSize = 12.sp, color = Palette.Sub)
+                Spacer(Modifier.height(3.dp))
+                Amount(when {
+                    !priced -> "—"
+                    stats.pnl > 0 -> "+" + Fmt.money(stats.pnl)
+                    else -> Fmt.money(stats.pnl)
+                }, size = 19, color = pnlColor)
+            }
+        }
+        Spacer(Modifier.height(10.dp))
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(Modifier.weight(1f)) {
+                Text("成本  ${Fmt.price(item.cost)}", color = Palette.Ink2, fontSize = 12.sp)
+                Amount((if (compactCard) "股息率 " else "成本股息率  ") + Fmt.pct(stats.yieldOnCost),
+                    size = 12, color = Palette.Sub, weight = FontWeight.Normal)
+            }
+            Column(Modifier.weight(1f), horizontalAlignment = Alignment.End) {
+                Text((if (stats.priceSource == "手动") "手动价  " else "现价  ") +
+                    (if (priced) Fmt.price(stats.price) else "—"), color = Palette.Ink2, fontSize = 12.sp)
+                Amount((if (compactCard) "股息率 " else "现价股息率  ") + if (priced) Fmt.pct(stats.yieldOnPrice) else "—",
+                    size = 12, color = Palette.Sub, weight = FontWeight.Normal)
             }
         }
 
@@ -252,16 +270,18 @@ private fun HoldingCard(
             )
         }
 
-        if (open) {
+        AnimatedVisibility(visible = open, enter = expandVertically(tween(230)) + fadeIn(tween(170)),
+            exit = shrinkVertically(tween(200)) + fadeOut(tween(120))) {
+            Column {
             Spacer(Modifier.height(12.dp))
             HorizontalDivider(color = Palette.Line)
             Spacer(Modifier.height(12.dp))
 
             // 展开区只保留上方卡片没有的信息：盈利率 / 收息 / 手续费
             val cells = listOf(
-                "盈利率" to Fmt.signedPct(stats.pnlPct),
+                "持仓收益率" to if (priced) Fmt.signedPct(stats.pnlPct) else "—",
                 "每股年派息" to (if (stats.dps > 0) Fmt.price(stats.dps) else "—"),
-                "年化收息" to Fmt.moneyInt(stats.annualIncomeNet) + " 税后",
+                "年化收息 · 税后" to Fmt.money(stats.annualIncomeNet),
                 "今年已收" to Fmt.moneyInt(stats.paidThisYear),
                 "累计已收" to Fmt.money(stats.paidTotal),
                 "累计手续费" to Fmt.money(trades.sumOf { it.fee })
@@ -276,15 +296,17 @@ private fun HoldingCard(
                         ) {
                             Text(t, fontSize = 10.5.sp, color = Palette.Sub)
                             Spacer(Modifier.height(3.dp))
-                            Text(v, style = NumStyle.copy(fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold), color = Palette.Ink)
+                            Amount(v, size = 14, weight = FontWeight.SemiBold)
                         }
                     }
                     if (pair.size == 1) Spacer(Modifier.weight(1f))
                 }
             }
 
+            if (stats.yieldOnCost == null && stats.dps <= 0.0) Text("暂无派息数据，可在分红页同步或手记。", fontSize = 12.sp, color = Palette.Sub)
             // 红利税分档
-            TaxBuckets(item)
+            if (LocalExchange.current == Exchange.CN) TaxBuckets(item)
+            else Text("分红按 ${Fmt.inputNum(item.estimatedTax)}% 预估 · 可在设置修改", fontSize = 12.sp, color = Palette.Sub)
 
             if (item.note.isNotBlank()) {
                 Spacer(Modifier.height(10.dp))
@@ -294,7 +316,7 @@ private fun HoldingCard(
             Spacer(Modifier.height(12.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
                 listOf(
-                    "加仓" to onAdd, "减仓" to onReduce, "拉分红" to onPull, "编辑" to onEdit
+                    "加仓" to onAdd, "减仓" to onReduce, (if (LocalExchange.current == Exchange.CN) "拉分红" else "派息史") to onPull, "编辑" to onEdit
                 ).forEach { (label, act) ->
                     if (label == "加仓") {
                         Button(
@@ -305,7 +327,8 @@ private fun HoldingCard(
                         ) { Text(label, fontSize = 12.5.sp) }
                     } else {
                         OutlinedButton(
-                            onClick = act, modifier = Modifier.weight(1f).height(42.dp),
+                            onClick = act, enabled = item.isHolding || label == "编辑",
+                            modifier = Modifier.weight(1f).height(42.dp),
                             shape = RoundedCornerShape(10.dp),
                             contentPadding = PaddingValues(0.dp),
                             colors = ButtonDefaults.outlinedButtonColors(contentColor = Palette.Ink2),
@@ -313,6 +336,7 @@ private fun HoldingCard(
                         ) { Text(label, fontSize = 12.5.sp) }
                     }
                 }
+            }
             }
         }
     }
@@ -525,7 +549,7 @@ private fun DatePartPicker(
 
 /** 开始持有日期：年 / 月 / 日下拉，不再手输 */
 @Composable
-private fun StartDateDropdown(
+internal fun StartDateDropdown(
     startDate: String,
     label: String = "开始持有日期 *",
     onChange: (String) -> Unit
@@ -564,11 +588,13 @@ private fun StartDateDropdown(
 
 /** 新增 / 编辑持仓（对齐网页版 itemForm 全字段） */
 @Composable
-private fun ItemFormSheet(vm: LedgerViewModel, item: LedgerItem?, onClose: () -> Unit) {
+internal fun ItemFormSheet(vm: LedgerViewModel, item: LedgerItem?, onClose: () -> Unit) {
     val isNew = item == null
+    val state by vm.state.collectAsState()
+    val editableShares = item == null || (item.lots.size <= 1 && state.trades.none { it.code == item.code })
     var code by remember { mutableStateOf(item?.code ?: "") }
     var name by remember { mutableStateOf(item?.name ?: "") }
-    var market by remember { mutableStateOf(item?.market ?: 1) }
+    var suggestedPrice by remember { mutableStateOf("") }
     var shares by remember { mutableStateOf(item?.shares?.let { Fmt.inputNum(it) } ?: "") }
     var cost by remember { mutableStateOf(item?.cost?.let { if (it > 0) Fmt.inputNum(it) else "" } ?: "") }
     var startDate by remember { mutableStateOf(item?.startDate?.ifBlank { today() } ?: today()) }
@@ -577,7 +603,7 @@ private fun ItemFormSheet(vm: LedgerViewModel, item: LedgerItem?, onClose: () ->
     var addShares by remember { mutableStateOf(item?.addShares?.let { if (it > 0) Fmt.inputNum(it) else "" } ?: "") }
     var planEvery by remember { mutableStateOf(item?.planEvery ?: 1) }
     var note by remember { mutableStateOf(item?.note ?: "") }
-    var addYield by remember { mutableStateOf(item?.addYield?.let { if (it > 0) Fmt.inputNum(it) else "" } ?: "") }
+    var addYield by remember { mutableStateOf(item?.addYield?.let { if (it > 0) Fmt.threshold(it) else "" } ?: "") }
     var confirmDelete by remember { mutableStateOf(false) }
     var nameEdited by remember { mutableStateOf(false) }
     var nameSuggestions by remember { mutableStateOf(emptyList<Candidate>()) }
@@ -586,7 +612,7 @@ private fun ItemFormSheet(vm: LedgerViewModel, item: LedgerItem?, onClose: () ->
 
     // 输入名称时联想：只在用户手动编辑名称时查，代码自动补名不弹
     LaunchedEffect(name, nameEdited) {
-        if (!nameEdited || name.trim().length < 2) {
+        if (!isNew || !nameEdited || name.trim().length < 2) {
             nameSuggestions = emptyList()
             showNameMenu = false
             return@LaunchedEffect
@@ -598,12 +624,30 @@ private fun ItemFormSheet(vm: LedgerViewModel, item: LedgerItem?, onClose: () ->
         }
     }
 
-    val codeOk = Regex("^\\d{6}$").matches(code.trim())
+    val canonical = state.exchange.normalize(code)
+    val codeOk = canonical != null
+    LaunchedEffect(canonical) {
+        if (!isNew || canonical == null) return@LaunchedEffect
+        kotlinx.coroutines.delay(370)
+        vm.fillByCode(canonical) { nm, px ->
+            if (state.exchange.normalize(code) == canonical) {
+                if (!nameEdited && nm.isNotBlank() && nm != canonical) name = nm
+                if (px > 0 && (manualPrice.isBlank() || manualPrice == suggestedPrice)) {
+                    suggestedPrice = Fmt.inputNum(px)
+                    manualPrice = suggestedPrice
+                }
+            }
+        }
+    }
     val nameOk = name.trim().isNotEmpty()
-    val sharesOk = (Fmt.toNum(shares) ?: 0.0) > 0
+    val sharesOk = (Fmt.toNum(shares) ?: 0.0) > 0 || (item != null && !item.isHolding && !editableShares)
     val costOk = (Fmt.toNum(cost) ?: 0.0) > 0
     val startDateOk = Calc.isValidDate(Fmt.date(startDate))
-    val canSave = codeOk && nameOk && sharesOk && costOk && startDateOk
+    val validOptions = listOf(addYield, target, addShares, manualPrice).all {
+        it.isBlank() || (Fmt.toNum(it) ?: -1.0) >= 0
+    }
+    val duplicate = isNew && state.items.any { it.code == canonical }
+    val canSave = codeOk && nameOk && sharesOk && costOk && startDateOk && validOptions && !duplicate
 
     BottomSheet(
         title = if (isNew) "添加持仓" else "编辑持仓",
@@ -611,20 +655,29 @@ private fun ItemFormSheet(vm: LedgerViewModel, item: LedgerItem?, onClose: () ->
         confirmEnabled = canSave,
         onDismiss = onClose,
         onConfirm = {
-            val c = code.trim()
+            val c = canonical ?: return@BottomSheet
             val sh = Fmt.toNum(shares) ?: 0.0
             val cst = Fmt.toNum(cost) ?: 0.0
             val tg = Fmt.toNum(target) ?: 0.0
             val ad = Fmt.toNum(addShares) ?: 0.0
             val ay = Fmt.toNum(addYield) ?: 0.0
-            val mp = Fmt.toNum(manualPrice)
+            val mp = Fmt.toNum(manualPrice)?.takeIf { it > 0 }
             if (isNew) {
-                vm.createItem(c, name.trim(), market, sh, cst, startDate.trim(), mp, tg, ad, planEvery, note.trim(), ay) {
+                vm.createItem(c, name.trim(), Exchange.market(c), sh, cst, startDate.trim(), mp, tg, ad, planEvery, note.trim(), ay) {
                     vm.toast("已添加")
                     onClose()
                 }
             } else {
-                vm.updateItem(item!!, name.trim().ifBlank { item.name }, cst, tg, ay, note.trim(), startDate.trim()) {
+                val original = requireNotNull(item)
+                fun retained(raw: String, old: Double, updated: Double) = if (raw == Fmt.inputNum(old)) old else updated
+                val edited = original.copy(
+                    name = name.trim(), shares = retained(shares, original.shares, sh),
+                    cost = retained(cost, original.cost, cst), targetShares = retained(target, original.targetShares, tg),
+                    manualPrice = original.manualPrice?.takeIf { manualPrice == Fmt.inputNum(it) } ?: mp,
+                    addShares = retained(addShares, original.addShares, ad), addYield = ay,
+                    planEvery = planEvery, note = note.trim(), startDate = Fmt.date(startDate)
+                )
+                vm.updateItem(original, edited) {
                     vm.toast("已保存")
                     onClose()
                 }
@@ -634,21 +687,11 @@ private fun ItemFormSheet(vm: LedgerViewModel, item: LedgerItem?, onClose: () ->
         SheetScroll {
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 Box(Modifier.weight(1f)) {
-                    Field("代码 *", code, {
-                        code = it
-                        val c = it.trim()
-                        if (Regex("^\\d{6}$").matches(c)) {
-                            market = if (c.first() in "659") 1 else 0
-                            // 自动补名称与现价
-                            vm.fillByCode(c) { nm, px ->
-                                if (nm.isNotBlank() && nm != c) {
-                                    name = nm
-                                    nameEdited = false
-                                }
-                                if (manualPrice.isBlank() && px > 0) manualPrice = Fmt.inputNum(px)
-                            }
-                        }
-                    }, numeric = true, placeholder = "600900", enabled = isNew)
+                    Field("${state.exchange.title}代码 *", code, {
+                        code = it.trim().uppercase(Locale.US)
+                        if (!nameEdited) name = ""
+                        if (manualPrice == suggestedPrice) manualPrice = ""
+                    }, numeric = state.exchange != Exchange.US, placeholder = state.exchange.example, enabled = isNew)
                 }
                 Box(Modifier.weight(1f).onSizeChanged { nameFieldWidth = it.width }) {
                     Field("名称 *", name, {
@@ -670,12 +713,9 @@ private fun ItemFormSheet(vm: LedgerViewModel, item: LedgerItem?, onClose: () ->
                                 onClick = {
                                     name = c.name
                                     code = c.code
-                                    market = c.market
                                     nameEdited = false
                                     showNameMenu = false
-                                    vm.fillByCode(c.code) { _, px ->
-                                        if (manualPrice.isBlank() && px > 0) manualPrice = Fmt.inputNum(px)
-                                    }
+                                    if (manualPrice == suggestedPrice) manualPrice = ""
                                 }
                             )
                         }
@@ -684,7 +724,8 @@ private fun ItemFormSheet(vm: LedgerViewModel, item: LedgerItem?, onClose: () ->
             }
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 Box(Modifier.weight(1f)) {
-                    Field("持有股数 *", shares, { shares = it }, numeric = true)
+                    Field(if (editableShares) "持有股数 *" else "股数（加减仓修改）", shares,
+                        { shares = it }, numeric = true, enabled = editableShares)
                 }
                 Box(Modifier.weight(1f)) {
                     Field("成本价 *", cost, { cost = it }, numeric = true)
@@ -697,7 +738,8 @@ private fun ItemFormSheet(vm: LedgerViewModel, item: LedgerItem?, onClose: () ->
                 color = Palette.Sub,
                 modifier = Modifier.padding(top = 2.dp, bottom = 7.dp)
             )
-            Field("手动现价（留空用行情）", manualPrice, { manualPrice = it }, numeric = true)
+            if (duplicate) Text("已有该持仓，可在持仓卡片中加仓", fontSize = 12.sp, color = Palette.Up)
+            Field("备用现价（无行情时使用）", manualPrice, { manualPrice = it }, numeric = true)
             Field("目标股数", target, { target = it }, numeric = true, placeholder = "50000")
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.Top) {
                 Box(Modifier.weight(1f)) {
@@ -707,7 +749,8 @@ private fun ItemFormSheet(vm: LedgerViewModel, item: LedgerItem?, onClose: () ->
                     Field("每次攒多少股", addShares, { addShares = it }, numeric = true, placeholder = "500")
                 }
             }
-            Field("加仓阈值（%）", addYield, { addYield = it }, numeric = true)
+            Field("股息率提醒阈值（%）", addYield, { addYield = it }, numeric = true)
+            if (!validOptions) Text("备用现价、目标、攒股数和阈值请填写非负数", fontSize = 12.sp, color = Palette.Up)
             Field("备注", note, { note = it }, placeholder = "分红再投 / 底仓不动")
         }
         if (!isNew) {
@@ -722,7 +765,7 @@ private fun ItemFormSheet(vm: LedgerViewModel, item: LedgerItem?, onClose: () ->
         AlertDialog(
             onDismissRequest = { confirmDelete = false },
             title = { Text("删除这只持仓？", fontSize = 16.sp, fontWeight = FontWeight.Bold) },
-            text = { Text("删除后不可恢复。", fontSize = 13.sp, lineHeight = 19.sp) },
+            text = { Text("将移除这只持仓及其批次。成交流水和分红会保留，仍可到各自列表单独删除。", fontSize = 13.sp, lineHeight = 19.sp) },
             confirmButton = {
                 TextButton(onClick = {
                     vm.deleteItem(item!!.id) { vm.toast("已删除 ${item.name}") }
@@ -750,17 +793,18 @@ internal fun AddPositionSheet(
     var price by remember { mutableStateOf(initialPrice?.takeIf { it > 0 }?.let { Fmt.inputNum(it) } ?: "") }
     var qty by remember { mutableStateOf(if (item.addShares > 0) Fmt.inputNum(item.addShares) else "") }
     var date by remember { mutableStateOf(today()) }
-    var feeTouched by remember { mutableStateOf(false) }
+    val domestic = Exchange.from(item.code) == Exchange.CN
+    var feeTouched by remember { mutableStateOf(!domestic) }
     var fee by remember {
         val q0 = item.addShares.takeIf { it > 0 } ?: 0.0
         val p0 = initialPrice?.takeIf { it > 0 } ?: 0.0
-        mutableStateOf(if (p0 > 0 && q0 > 0) Fmt.inputNum(Fee.estimate(p0 * q0, false, Fee.isEtf(item.code))) else "")
+        mutableStateOf(if (domestic && p0 > 0 && q0 > 0) Fmt.inputNum(Fee.estimate(p0 * q0, false, Fee.isEtf(item.code))) else "")
     }
     val p = Fmt.toNum(price) ?: 0.0
     val q = Fmt.toNum(qty) ?: 0.0
     val f = Fmt.toNum(fee) ?: 0.0
     val dateOk = Calc.isValidDate(Fmt.date(date))
-    val ok = p > 0 && q > 0 && dateOk
+    val ok = p > 0 && q > 0 && f >= 0 && (fee.isBlank() || Fmt.toNum(fee) != null) && dateOk
 
     BottomSheet(
         title = "加仓 · ${item.name}", confirmText = "记录加仓", confirmEnabled = ok,
@@ -791,9 +835,9 @@ internal fun AddPositionSheet(
         }, numeric = true)
         StartDateDropdown(date, "成交日期 *") { date = it }
         Field(
-            "手续费（元）", fee,
+            "手续费（${LocalExchange.current.unit}）", fee,
             { fee = it; feeTouched = true },
-            numeric = true, placeholder = "佣金 + 过户费"
+            numeric = true, placeholder = if (domestic) "佣金 + 过户费" else "填写实际费用，留空按 0"
         )
         val amount = p * q
         val total = amount + f
@@ -817,13 +861,14 @@ private fun ReducePositionSheet(item: LedgerItem, vm: LedgerViewModel, onClose: 
     var qty by remember { mutableStateOf("") }
     var date by remember { mutableStateOf(today()) }
     var fee by remember { mutableStateOf("") }
-    var feeTouched by remember { mutableStateOf(false) }
+    val domestic = Exchange.from(item.code) == Exchange.CN
+    var feeTouched by remember { mutableStateOf(!domestic) }
 
     val p = Fmt.toNum(price) ?: 0.0
     val q = Fmt.toNum(qty) ?: 0.0
     val f = Fmt.toNum(fee) ?: 0.0
     val dateOk = Calc.isValidDate(Fmt.date(date))
-    val ok = p > 0 && q > 0 && q <= item.shares && dateOk
+    val ok = p > 0 && q > 0 && f >= 0 && (fee.isBlank() || Fmt.toNum(fee) != null) && q <= item.shares && dateOk
 
     val amount = p * q
     val net = amount - f
@@ -834,7 +879,7 @@ private fun ReducePositionSheet(item: LedgerItem, vm: LedgerViewModel, onClose: 
         onDismiss = onClose,
         onConfirm = {
             vm.reducePosition(item, p, q, date, f) { r ->
-                vm.toast("已卖出 " + Fmt.shares(q) + " 股，已实现 " + Fmt.signed(Math.round(r).toDouble()) + " 元")
+                vm.toast("已卖出 " + Fmt.shares(q) + " 股，已实现 " + Fmt.signed(r) + " " + Exchange.from(item.code).unit)
                 onClose()
             }
         }
@@ -857,9 +902,9 @@ private fun ReducePositionSheet(item: LedgerItem, vm: LedgerViewModel, onClose: 
         }, numeric = true, placeholder = "最多 " + Fmt.inputNum(item.shares))
         StartDateDropdown(date, "卖出日期 *") { date = it }
         Field(
-            "手续费（元）", fee,
+            "手续费（${LocalExchange.current.unit}）", fee,
             { fee = it; feeTouched = true },
-            numeric = true, placeholder = "佣金 + 印花税 + 过户费"
+            numeric = true, placeholder = if (domestic) "佣金 + 印花税 + 过户费" else "填写实际费用，留空按 0"
         )
 
         if (q > item.shares) {

@@ -1,5 +1,7 @@
 package com.zangu.ledger.ui.screen
 
+import com.zangu.ledger.domain.model.Exchange
+import com.zangu.ledger.ui.components.LocalExchange
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -11,6 +13,11 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
@@ -35,7 +42,7 @@ import java.util.Locale
  * 三个可点 KPI（今年已收 / 明年预估 / 累计已收）→ 下钻（按年 → 按标的 → 逐笔）
  * 年份切换 + 12 月柱状图 + 明细（可编辑/删除）+ 记一笔 + 从东方财富拉取。
  *
- * 版式约定（用户 2026-12-10）：页面和弹层里不放灰色的解释 / 引导小字，只留数据、标签和操作。
+ * 版式约定：页面和弹层里不放灰色的解释 / 引导小字，只留数据、标签和操作。
  */
 @Composable
 fun DivsScreen(vm: LedgerViewModel) {
@@ -46,7 +53,7 @@ fun DivsScreen(vm: LedgerViewModel) {
         val ys = st.dividends.map { it.payDate.take(4).toIntOrNull() ?: thisYear }.distinct().sorted()
         (ys + thisYear).distinct().sorted()
     }
-    var year by remember { mutableStateOf(thisYear) }
+    var year by rememberSaveable { mutableIntStateOf(thisYear) }
     var showAdd by remember { mutableStateOf(false) }
     var editTarget by remember { mutableStateOf<Dividend?>(null) }
     var drill by remember { mutableStateOf<Drill?>(null) }
@@ -75,10 +82,10 @@ fun DivsScreen(vm: LedgerViewModel) {
             // 注意 BoxWithConstraints 是 Box，窄屏分支必须显式用 Column 垂直排列，否则三张卡会互相覆盖。
             item {
                 BoxWithConstraints {
-                    if (maxWidth >= 360.dp) {
+                    if (maxWidth >= 348.dp * LocalDensity.current.fontScale.coerceAtLeast(1f)) {
                         Row(horizontalArrangement = Arrangement.spacedBy(9.dp)) {
                             KpiCell(
-                                "$thisYear 已收", Fmt.yuan(st.totals.paidThisYear), "元",
+                                "$thisYear 已收", Fmt.yuan(st.totals.paidThisYear), LocalExchange.current.unit,
                                 valueSize = 17.sp,
                                 modifier = Modifier.weight(1f),
                                 note = "查看明细 ›",
@@ -87,14 +94,14 @@ fun DivsScreen(vm: LedgerViewModel) {
                             KpiCell(
                                 "$nextYear 预估",
                                 if (nextEvents.isEmpty()) "—" else Fmt.yuan(nextEvents.sumOf { it.net }),
-                                if (nextEvents.isEmpty()) "" else "元",
+                                if (nextEvents.isEmpty()) "" else LocalExchange.current.unit,
                                 valueSize = 17.sp,
                                 modifier = Modifier.weight(1f),
                                 note = "历史推算 ›",
                                 onClick = { drill = Drill.Forecast }
                             )
                             KpiCell(
-                                "累计已收", Fmt.yuan(st.totals.paidAll), "元",
+                                "累计已收", Fmt.yuan(st.totals.paidAll), LocalExchange.current.unit,
                                 valueSize = 17.sp,
                                 modifier = Modifier.weight(1f),
                                 note = "查看明细 ›",
@@ -105,7 +112,7 @@ fun DivsScreen(vm: LedgerViewModel) {
                         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                             Row(horizontalArrangement = Arrangement.spacedBy(9.dp)) {
                                 KpiCell(
-                                    "$thisYear 已收", Fmt.yuan(st.totals.paidThisYear), "元",
+                                    "$thisYear 已收", Fmt.yuan(st.totals.paidThisYear), LocalExchange.current.unit,
                                     valueSize = 17.sp,
                                     modifier = Modifier.weight(1f),
                                     note = "查看明细 ›",
@@ -114,7 +121,7 @@ fun DivsScreen(vm: LedgerViewModel) {
                                 KpiCell(
                                     "$nextYear 预估",
                                     if (nextEvents.isEmpty()) "—" else Fmt.yuan(nextEvents.sumOf { it.net }),
-                                    if (nextEvents.isEmpty()) "" else "元",
+                                    if (nextEvents.isEmpty()) "" else LocalExchange.current.unit,
                                     valueSize = 17.sp,
                                     modifier = Modifier.weight(1f),
                                     note = "历史推算 ›",
@@ -122,7 +129,7 @@ fun DivsScreen(vm: LedgerViewModel) {
                                 )
                             }
                             KpiCell(
-                                "累计已收", Fmt.yuan(st.totals.paidAll), "元",
+                                "累计已收", Fmt.yuan(st.totals.paidAll), LocalExchange.current.unit,
                                 valueSize = 17.sp,
                                 modifier = Modifier.fillMaxWidth(),
                                 note = "查看明细 ›",
@@ -138,17 +145,19 @@ fun DivsScreen(vm: LedgerViewModel) {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(9.dp)) {
                     Button(
                         onClick = { showAdd = true },
-                        modifier = Modifier.weight(1f).height(42.dp),
+                        modifier = Modifier.weight(1f).heightIn(min = 46.dp),
+                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 9.dp),
                         shape = RoundedCornerShape(9.dp),
                         colors = ButtonDefaults.buttonColors(containerColor = Palette.Primary)
                     ) { Text("＋ 记一笔分红", fontSize = 13.sp) }
                     OutlinedButton(
-                        onClick = { vm.autoRecordDividends(silent = false) { m -> vm.toast(m) } },
-                        modifier = Modifier.weight(1f).height(42.dp),
+                        onClick = { if (st.exchange == Exchange.CN) vm.autoRecordDividends(false, vm::toast) else vm.syncDivHist(vm::toast) },
+                        modifier = Modifier.weight(1f).heightIn(min = 46.dp),
+                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 9.dp),
                         shape = RoundedCornerShape(9.dp),
                         colors = ButtonDefaults.outlinedButtonColors(contentColor = Palette.Ink2),
                         border = BorderStroke(1.dp, Palette.Line2)
-                    ) { Text("从东方财富拉取", fontSize = 13.sp) }
+                    ) { Text(if (st.exchange == Exchange.CN) "从东方财富拉取" else "同步派息史", fontSize = 13.sp) }
                 }
             }
 
@@ -177,7 +186,7 @@ fun DivsScreen(vm: LedgerViewModel) {
                             }
                             Column(horizontalAlignment = Alignment.End) {
                                 Text(
-                                    Fmt.moneyInt(next.event.net) + " 元",
+                                    Fmt.moneyInt(next.event.net) + " ${LocalExchange.current.unit}",
                                     style = NumStyle.copy(fontSize = 16.sp, fontWeight = FontWeight.Bold),
                                     color = Palette.PrimaryDeep
                                 )
@@ -195,29 +204,27 @@ fun DivsScreen(vm: LedgerViewModel) {
                             onClick = { years.filter { it < year }.maxOrNull()?.let { year = it } },
                             enabled = years.any { it < year },
                             modifier = Modifier.size(48.dp)
-                        ) { Text("‹", fontSize = 20.sp, color = Palette.Primary) }
+                        ) { Icon(Icons.AutoMirrored.Filled.KeyboardArrowLeft, "上一年") }
                         Text("$year 年", fontSize = 12.5.sp, color = Palette.Sub)
                         IconButton(
                             onClick = { years.filter { it > year }.minOrNull()?.let { year = it } },
                             enabled = years.any { it > year },
                             modifier = Modifier.size(48.dp)
-                        ) { Text("›", fontSize = 20.sp, color = Palette.Primary) }
+                        ) { Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, "下一年") }
                     }
                 }
                 CardBox {
-                    // 始终画出 12 个月：没有分红记录时也保留日历骨架
-                    MonthBarChart(series)
+                    key(year) { MonthBarChart(series) }
                     Spacer(Modifier.height(10.dp))
                     Row(
                         Modifier.fillMaxWidth().background(Palette.Panel, RoundedCornerShape(9.dp)).padding(12.dp),
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        Text("$year 年合计 · ${ofYear.size} 笔", fontSize = 12.sp, color = Palette.Sub)
-                        Text(
-                            Fmt.moneyInt(total) + " 元",
-                            style = NumStyle.copy(fontSize = 14.sp, fontWeight = FontWeight.Bold),
-                            color = Palette.PrimaryDeep
-                        )
+                        Text("$year 年合计 · ${ofYear.size} 笔", fontSize = 12.sp, color = Palette.Sub,
+                            modifier = Modifier.weight(1f).padding(end = 6.dp))
+                        Box(Modifier.weight(1f), contentAlignment = Alignment.CenterEnd) {
+                            Amount(Fmt.money(total) + " ${LocalExchange.current.unit}", size = 14, color = Palette.PrimaryDeep)
+                        }
                     }
                 }
             }
@@ -305,13 +312,13 @@ private fun EditDividendSheet(vm: LedgerViewModel, d: Dividend, onClose: () -> U
     ) {
         SheetScroll {
             Field("到账日期", payDate, { payDate = it })
-            Field("每股派息（元）", perShare, { perShare = it }, numeric = true)
+            Field("每股派息（${LocalExchange.current.unit}）", perShare, { perShare = it }, numeric = true)
             Field("计息股数", shares, { shares = it }, numeric = true)
             Field("红利税率（%）", tax, { tax = it }, numeric = true)
             Field("除权除息日", exDate, { exDate = it }, placeholder = "同到账日期")
             if (ok) {
                 Text(
-                    "税后到账 ${Fmt.money(ps * sh * (1 - t / 100))} 元",
+                    "税后到账 ${Fmt.money(ps * sh * (1 - t / 100))} ${LocalExchange.current.unit}",
                     fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = Palette.PrimaryDeep
                 )
             }
@@ -534,11 +541,11 @@ private fun StockDetail(
     val r = ds.sumOf { it.net }
     val l = evs.sumOf { it.net }
 
-    SheetLabel(if (ds.isEmpty()) "已收 · 今年还没有记录" else "已收（${ds.size} 笔）　${Fmt.moneyInt(r)} 元")
+    SheetLabel(if (ds.isEmpty()) "已收 · 今年还没有记录" else "已收（${ds.size} 笔）　${Fmt.moneyInt(r)} ${LocalExchange.current.unit}")
     ds.forEachIndexed { i, d ->
         val gross = d.perShare * d.shares
         RowItem(
-            title = d.payDate.drop(5) + " · 每股 " + Fmt.price(d.perShare) + " 元",
+            title = d.payDate.drop(5) + " · 每股 " + Fmt.price(d.perShare) + " ${LocalExchange.current.unit}",
             sub = "× ${Fmt.shares(d.shares)} 股 = 毛 ${Fmt.moneyInt(gross)} · " +
                     if (d.taxRate > 0) "扣税 ${Fmt.moneyInt(gross - d.net)}" else "免税",
             value = Fmt.moneyInt(d.net),
@@ -548,7 +555,7 @@ private fun StockDetail(
         )
     }
     Spacer(Modifier.height(8.dp))
-    SheetLabel(if (evs.isEmpty()) "剩下预估 · 今年没有更多派息" else "剩下预估（${evs.size} 笔）　${Fmt.moneyInt(l)} 元")
+    SheetLabel(if (evs.isEmpty()) "剩下预估 · 今年没有更多派息" else "剩下预估（${evs.size} 笔）　${Fmt.moneyInt(l)} ${LocalExchange.current.unit}")
     evs.forEachIndexed { i, e -> ForecastEventRow(e, tail = "预估到手", divider = i < evs.lastIndex) }
     Spacer(Modifier.height(8.dp))
     TotalLine("${item?.name ?: code} $year 全年", r + l, sub = "已收 ${Fmt.moneyInt(r)} · 剩余 ${Fmt.moneyInt(l)}")
@@ -572,11 +579,11 @@ private fun ForecastEventRow(e: ForecastEvent, tail: String, divider: Boolean = 
         if (e.buckets.long > 0) "${Fmt.shares(e.buckets.long)} 股免税" else null
     )
     RowItem(
-        title = e.date.drop(5) + " · 每 10 股派 " + Fmt.money(e.perShare * 10) + " 元",
-        sub = "每股 ${Fmt.price(e.perShare)} 元 × " +
+        title = e.date.drop(5) + " · 每 10 股派 " + Fmt.money(e.perShare * 10) + " ${LocalExchange.current.unit}",
+        sub = "每股 ${Fmt.price(e.perShare)} ${LocalExchange.current.unit} × " +
                 (if (e.perShare > 0) Fmt.shares(Math.round(e.gross / e.perShare).toDouble()) else "—") +
                 " 股 = 毛 ${Fmt.moneyInt(e.gross)}",
-        sub2 = "税档：" + (if (parts.isEmpty()) "—" else parts.joinToString(" · ")) +
+        sub2 = if (LocalExchange.current != Exchange.CN) "预计扣税 ${Fmt.money(e.tax)} ${LocalExchange.current.unit}" else "税档：" + (if (parts.isEmpty()) "—" else parts.joinToString(" · ")) +
                 if (e.tax > 0.5) " → 扣税 ${Fmt.moneyInt(e.tax)}" else " → 免税",
         value = Fmt.moneyInt(e.net),
         tail = tail,
@@ -644,7 +651,7 @@ private fun TotalLine(label: String, value: Double, sub: String? = null) {
             }
         }
         Text(
-            Fmt.moneyInt(value) + " 元",
+            Fmt.moneyInt(value) + " ${LocalExchange.current.unit}",
             style = NumStyle.copy(fontSize = 16.sp, fontWeight = FontWeight.Bold),
             color = Palette.PrimaryDeep
         )
@@ -672,7 +679,7 @@ private fun AddDividendSheet(vm: LedgerViewModel, onClose: () -> Unit) {
         onDismiss = onClose,
         onConfirm = {
             vm.addDividend(code, item?.name ?: code, Fmt.date(date), ps, sh, t) {
-                vm.toast("已记录 ${Fmt.money(ps * sh * (1 - t / 100))} 元（税后）")
+                vm.toast("已记录 ${Fmt.money(ps * sh * (1 - t / 100))} ${st.exchange.unit}（税后）")
                 onClose()
             }
         }
@@ -703,12 +710,12 @@ private fun AddDividendSheet(vm: LedgerViewModel, onClose: () -> Unit) {
             }
             Spacer(Modifier.height(7.dp))
             Field("到账日期", date, { date = it })
-            Field("每股派息（元）", perShare, { perShare = it }, numeric = true, placeholder = "如 0.306")
+            Field("每股派息（${LocalExchange.current.unit}）", perShare, { perShare = it }, numeric = true, placeholder = "如 0.306")
             Field("持有股数", shares, { shares = it }, numeric = true)
             Field("红利税率（%）", tax, { tax = it }, numeric = true)
             if (ok) {
                 Text(
-                    "税后到账 ${Fmt.money(ps * sh * (1 - t / 100))} 元",
+                    "税后到账 ${Fmt.money(ps * sh * (1 - t / 100))} ${LocalExchange.current.unit}",
                     fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = Palette.PrimaryDeep
                 )
             }

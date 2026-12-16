@@ -12,7 +12,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
  *
  * 纪律（SOP 三·5·2）：只加 Migration，**禁止** fallbackToDestructiveMigration ——
  * 那会在升级时清空用户账本数据。
- * 当前 version = 1（S2 首发）。以后加表/加字段：version +1 并写 Migration。
+ * 新增列需要在下方注册迁移并验证旧数据。
  */
 @Database(
     entities = [
@@ -27,7 +27,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         OpLogEntity::class,
         TradeEntity::class
     ],
-    version = 4,
+    version = 6,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -87,6 +87,22 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
-        val MIGRATIONS: Array<Migration> = arrayOf(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
+        /** v4 → v5：保留原始时间精度。旧记录无成交时刻，NULL 代表未知。 */
+        private val MIGRATION_4_5 = object : Migration(4, 5) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `trade` ADD COLUMN `executionTime` TEXT")
+            }
+        }
+
+        private val MIGRATION_5_6 = object : Migration(5, 6) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                listOf("hkGoal", "hkExpense", "hkTax", "usGoal", "usExpense", "usTax").forEach { column ->
+                    db.execSQL("ALTER TABLE cfg ADD COLUMN $column REAL")
+                }
+                db.execSQL("ALTER TABLE trade ADD COLUMN beforeState TEXT")
+            }
+        }
+
+        val MIGRATIONS: Array<Migration> = arrayOf(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
     }
 }

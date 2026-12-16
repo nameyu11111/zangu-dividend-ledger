@@ -5,23 +5,16 @@ import com.zangu.ledger.data.local.AppDatabase
 import com.zangu.ledger.data.local.DividendTombstones
 import com.zangu.ledger.data.notify.AndroidPermissionGate
 import com.zangu.ledger.data.notify.LocalNotifier
-import com.zangu.ledger.data.notify.OnOpenCheck
+import com.zangu.ledger.data.notify.PeriodicCheck
 import com.zangu.ledger.data.remote.DataSourceRegistry
 import com.zangu.ledger.data.remote.EastmoneyDividend
 import com.zangu.ledger.data.remote.EastmoneyMarket
 import com.zangu.ledger.data.remote.TencentMarket
 import com.zangu.ledger.data.repo.LedgerRepo
-import com.zangu.ledger.domain.notify.CheckScheduler
 import com.zangu.ledger.domain.notify.Notifier
 import com.zangu.ledger.domain.notify.PermissionGate
 
-/**
- * 手工依赖装配（不引 Hilt：本项目规模小，手工装配更透明、启动更快）。
- *
- * 这里是**唯一**决定「用哪个实现」的地方：
- * - 现在：CheckScheduler = OnOpenCheck（方案1）
- * - 将来：改成 PeriodicCheck（方案2）只改这一行，其他代码不动。
- */
+/** 前台和系统后台任务共享数据库、提醒设置与去重逻辑。 */
 class App : Application() {
 
     lateinit var db: AppDatabase
@@ -34,7 +27,7 @@ class App : Application() {
         private set
     lateinit var notifier: Notifier
         private set
-    lateinit var scheduler: CheckScheduler
+    lateinit var scheduler: PeriodicCheck
         private set
     lateinit var permissions: PermissionGate
         private set
@@ -45,9 +38,10 @@ class App : Application() {
         db = AppDatabase.get(this)
 
         sources = DataSourceRegistry().apply {
-            addMarket(EastmoneyMarket())     // 主源
-            addMarket(TencentMarket())       // 兜底源
+            addMarket(TencentMarket())
+            addMarket(EastmoneyMarket())
             addDividend(EastmoneyDividend())
+            addDividend(com.zangu.ledger.data.remote.ForeignDividends())
         }
         tombstones = DividendTombstones(
             getSharedPreferences(DividendTombstones.FILE, MODE_PRIVATE)
@@ -55,8 +49,7 @@ class App : Application() {
         repo = LedgerRepo(db, sources, tombstones)
         notifier = LocalNotifier(this)
         permissions = AndroidPermissionGate(this)
-        // 方案1：打开时检查。方案2 落地时把这里换成 PeriodicCheck(repo::hits) 即可。
-        scheduler = OnOpenCheck(loadHits = { repo.hits() }, notifier = notifier)
+        scheduler = PeriodicCheck(this, repo, sources, db.notifyLogDao(), notifier)
 
         // 调试用：把备份文件放到 App 私有目录 files/seed.json，启动时导入后自动删除。
         // 只在 debug 包生效，release 不会走这段（避免留后门）。

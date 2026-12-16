@@ -6,7 +6,6 @@ import androidx.compose.material3.Shapes
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.SideEffect
-import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.dp
 import androidx.core.view.WindowCompat
@@ -16,7 +15,9 @@ private val LightColors = lightColorScheme(
     onPrimary = Palette.Card,
     primaryContainer = Palette.PrimarySoft,
     onPrimaryContainer = Palette.PrimaryDeep,
-    secondary = Palette.Gold,
+    secondary = Palette.Primary,
+    tertiary = Palette.Gold,
+    surfaceTint = Palette.Primary,
     onSecondary = Palette.Card,
     secondaryContainer = Palette.GoldSoft,
     onSecondaryContainer = Palette.Ink2,
@@ -44,8 +45,6 @@ fun ZanguTheme(content: @Composable () -> Unit) {
     if (!view.isInEditMode) {
         SideEffect {
             val w = (view.context as Activity).window
-            w.statusBarColor = Palette.Bg.toArgb()
-            w.navigationBarColor = Palette.Card.toArgb()
             WindowCompat.getInsetsController(w, view).apply {
                 isAppearanceLightStatusBars = true
                 isAppearanceLightNavigationBars = true
