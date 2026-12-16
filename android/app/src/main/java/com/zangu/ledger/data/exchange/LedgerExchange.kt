@@ -26,7 +26,9 @@ data class ImportResult(
     val items: Int,
     val dividends: Int,
     val watch: Int,
-    val warnings: List<String> = emptyList()
+    val warnings: List<String> = emptyList(),
+    /** 旧备份没有成交记录，与明确备份了 0 笔区分。 */
+    val trades: Int? = null
 )
 
 /** 导出文件头信息，所有格式都要能追溯到版本（排查问题靠它） */
@@ -37,6 +39,6 @@ data class ExportMeta(
 ) {
     companion object {
         /** 对外数据结构版本。任何字段增删都要 +1。 */
-        const val CURRENT_SCHEMA = 1
+        const val CURRENT_SCHEMA = 3
     }
 }

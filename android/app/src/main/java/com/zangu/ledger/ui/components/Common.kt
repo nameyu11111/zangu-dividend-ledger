@@ -1,5 +1,14 @@
 package com.zangu.ledger.ui.components
 
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.progressBarRangeInfo
+import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -17,34 +26,19 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.zangu.ledger.ui.theme.NumStyle
 import com.zangu.ledger.ui.theme.Palette
 
-/** 统一的小节标题，左侧短色条用于建立页面阅读节奏。 */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun SectionHead(title: String, action: (@Composable () -> Unit)? = null) {
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .padding(top = 22.dp, bottom = 11.dp),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Box(
-                Modifier
-                    .width(4.dp)
-                    .height(16.dp)
-                    .background(Palette.Primary, RoundedCornerShape(2.dp))
-            )
-            Spacer(Modifier.width(8.dp))
-            Text(title, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = Palette.Ink)
-        }
-        action?.invoke()
+    FlowRow(Modifier.fillMaxWidth().padding(top = 17.dp, bottom = 10.dp),
+        horizontalArrangement = Arrangement.SpaceBetween) {
+        Text(title, fontSize = 16.sp, color = Palette.Ink, fontWeight = FontWeight.Bold,
+            modifier = Modifier.align(Alignment.CenterVertically).semantics { heading() })
+        if (action != null) Box(Modifier.align(Alignment.CenterVertically)) { action() }
     }
 }
 
@@ -93,9 +87,9 @@ private fun Color.pressTint(): Color =
 fun KpiCell(
     label: String,
     value: String,
-    unit: String = "",
-    valueColor: Color = Palette.Ink,
+    unit: String,
     modifier: Modifier = Modifier,
+    valueColor: Color = Palette.Ink,
     note: String? = null,
     valueSize: TextUnit = 19.sp,
     onClick: (() -> Unit)? = null
@@ -122,30 +116,10 @@ fun KpiCell(
             label,
             fontSize = 11.5.sp,
             color = Palette.Sub,
-            lineHeight = 15.sp,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
+            lineHeight = 16.sp
         )
         Spacer(Modifier.height(6.dp))
-        Row(verticalAlignment = Alignment.Bottom) {
-            Text(
-                value,
-                style = NumStyle.copy(fontSize = valueSize, fontWeight = FontWeight.Bold),
-                color = valueColor,
-                maxLines = 1,
-                softWrap = false,
-                overflow = TextOverflow.Ellipsis
-            )
-            if (unit.isNotBlank()) {
-                Text(
-                    unit,
-                    fontSize = 10.5.sp,
-                    color = Palette.Sub,
-                    modifier = Modifier.padding(start = 3.dp, bottom = 2.dp),
-                    maxLines = 1
-                )
-            }
-        }
+        Amount(value + if (unit.isBlank()) "" else " $unit", size = valueSize.value.toInt(), color = valueColor)
         if (note != null) {
             Spacer(Modifier.height(4.dp))
             Text(note, fontSize = 10.5.sp, color = Palette.PrimaryMuted, lineHeight = 14.sp)
@@ -156,8 +130,14 @@ fun KpiCell(
 /** 细进度条，用 Canvas 避免小数权重在部分组合下被算成 0 宽。 */
 @Composable
 fun ThinProgress(progress: Float, color: Color = Palette.Primary, height: Int = 6) {
-    val frac = progress.coerceIn(0f, 1f)
-    Canvas(Modifier.fillMaxWidth().height(height.dp)) {
+    val target = if (progress.isFinite()) progress.coerceIn(0f, 1f) else 0f
+    var started by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) { started = true }
+    val animated = animateFloatAsState(if (started) target else 0f, tween(420), label = "目标进度")
+    Canvas(Modifier.fillMaxWidth().height(height.dp).semantics {
+        progressBarRangeInfo = ProgressBarRangeInfo(target, 0f..1f)
+    }) {
+        val frac = animated.value
         val h = size.height
         val r = h / 2f
         drawRoundRect(

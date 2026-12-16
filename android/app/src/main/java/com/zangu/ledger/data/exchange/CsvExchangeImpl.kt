@@ -15,11 +15,11 @@ class CsvExchangeImpl(private val db: AppDatabase) : LedgerExchange {
         val sb = StringBuilder()
         // BOM：Excel 打开中文不乱码
         sb.append('\uFEFF')
-        sb.append("代码,名称,到账日期,除权日,每股派息,持有股数,税率%,税后金额\n")
+        sb.append("代码,名称,币种,到账日期,除权日,每股派息,持有股数,税率%,税后金额\n")
         rows.forEach { d ->
             sb.append(
                 listOf(
-                    d.code, d.name, d.payDate, d.exDate,
+                    d.code, d.name, com.zangu.ledger.domain.model.Exchange.from(d.code).currency, d.payDate, d.exDate,
                     d.perShare, d.shares, d.taxRate, d.net
                 ).joinToString(",") { escape(it.toString()) }
             ).append('\n')

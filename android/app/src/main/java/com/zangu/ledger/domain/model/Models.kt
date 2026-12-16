@@ -23,7 +23,8 @@ data class LedgerItem(
     val startDate: String,
     val planEvery: Int,           // 每 N 个月
     val addYield: Double,         // 加仓阈值（%）
-    val lots: List<Lot>
+    val lots: List<Lot>,
+    val estimatedTax: Double = 0.0
 ) {
     val isHolding: Boolean get() = shares > 0
 }

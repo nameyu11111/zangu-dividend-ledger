@@ -17,8 +17,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.zangu.ledger.App
-import com.zangu.ledger.data.exchange.ExchangeFormat
-import com.zangu.ledger.data.exchange.JsonExchangeImpl
 import com.zangu.ledger.data.exchange.TaxReport
 import com.zangu.ledger.ui.Fmt
 import com.zangu.ledger.ui.components.*
@@ -34,7 +32,7 @@ import java.util.Locale
  * 导入导出复用 data/exchange 的接口实现，不在这里写业务。
  */
 @Composable
-fun SettingsScreen(vm: LedgerViewModel, onBack: () -> Unit) {
+fun SettingsScreen(vm: LedgerViewModel, onAlerts: () -> Unit, onBack: () -> Unit) {
     val ctx = LocalContext.current
     val st by vm.state.collectAsState()
     var monthGoal by remember(st.monthGoal) {
@@ -45,7 +43,6 @@ fun SettingsScreen(vm: LedgerViewModel, onBack: () -> Unit) {
     }
     var taxDefault by remember(st.taxDefault) { mutableStateOf(st.taxDefault.toString()) }
     var showReset by remember { mutableStateOf(false) }
-    var showImport by remember { mutableStateOf(false) }
 
     val stamp = remember { SimpleDateFormat("yyyyMMdd_HHmm", Locale.US).format(Date()) }
 
@@ -54,11 +51,7 @@ fun SettingsScreen(vm: LedgerViewModel, onBack: () -> Unit) {
         ActivityResultContracts.CreateDocument("application/json")
     ) { uri: Uri? ->
         uri ?: return@rememberLauncherForActivityResult
-        runCatching {
-            val bytes = JsonExchangeImpl(App.instance.db, "2.0.0").export(ExchangeFormat.JSON_V1)
-            ctx.contentResolver.openOutputStream(uri)?.use { it.write(bytes) }
-            vm.toast("备份已导出")
-        }.onFailure { vm.toast("导出失败：${it.message}") }
+        vm.exportBackup(uri)
     }
 
     // 年度红利税报告：CSV
@@ -67,7 +60,7 @@ fun SettingsScreen(vm: LedgerViewModel, onBack: () -> Unit) {
     ) { uri: Uri? ->
         uri ?: return@rememberLauncherForActivityResult
         runCatching {
-            val bytes = TaxReport(App.instance.db).csv()
+            val bytes = TaxReport(App.instance.db, st.exchange).csv()
             ctx.contentResolver.openOutputStream(uri)?.use { it.write(bytes) }
             vm.toast("年度税报 CSV 已导出")
         }.onFailure { vm.toast("导出失败：${it.message}") }
@@ -79,7 +72,7 @@ fun SettingsScreen(vm: LedgerViewModel, onBack: () -> Unit) {
     ) { uri: Uri? ->
         uri ?: return@rememberLauncherForActivityResult
         runCatching {
-            val bytes = TaxReport(App.instance.db).pdf()
+            val bytes = TaxReport(App.instance.db, st.exchange).pdf()
             ctx.contentResolver.openOutputStream(uri)?.use { it.write(bytes) }
             vm.toast("年度税报 PDF 已导出")
         }.onFailure { vm.toast("导出失败：${it.message}") }
@@ -90,14 +83,18 @@ fun SettingsScreen(vm: LedgerViewModel, onBack: () -> Unit) {
         ActivityResultContracts.OpenDocument()
     ) { uri: Uri? ->
         uri ?: return@rememberLauncherForActivityResult
-        runCatching {
-            val bytes = ctx.contentResolver.openInputStream(uri)?.use { it.readBytes() }
-                ?: throw IllegalStateException("读不到文件")
-            val r = JsonExchangeImpl(App.instance.db, "2.0.0")
-                .import(bytes, ExchangeFormat.JSON_V1)
-            vm.load()
-            vm.toast("已导入 ${r.items} 只持仓、${r.dividends} 笔分红、${r.watch} 只观望")
-        }.onFailure { vm.toast("导入失败：${it.message}") }
+        vm.previewBackup(uri)
+    }
+
+    st.backupProgress?.let { label ->
+        AlertDialog(onDismissRequest = {}, confirmButton = {}, containerColor = Palette.Card,
+            text = {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.dp, color = Palette.Primary)
+                    Spacer(Modifier.width(14.dp))
+                    Text(label, color = Palette.Ink)
+                }
+            })
     }
 
     if (showReset) {
@@ -106,7 +103,7 @@ fun SettingsScreen(vm: LedgerViewModel, onBack: () -> Unit) {
             title = { Text("清空全部数据？", fontSize = 16.sp, fontWeight = FontWeight.Bold) },
             text = {
                 Text(
-                    "持仓、批次、观望、分红、派息史、行情缓存全部删除，设置恢复默认。\n" +
+                    "全部市场的持仓、成交流水、批次、观望、分红、派息史、行情缓存全部删除，设置恢复默认。\n" +
                             "此操作不可恢复，建议先导出备份。",
                     fontSize = 13.sp, lineHeight = 19.sp
                 )
@@ -124,25 +121,45 @@ fun SettingsScreen(vm: LedgerViewModel, onBack: () -> Unit) {
         )
     }
 
-    if (showImport) {
+    st.backupPreview?.let { backup ->
+        val data = backup.ledger
         AlertDialog(
-            onDismissRequest = { showImport = false },
-            title = { Text("导入并覆盖当前数据？", fontSize = 16.sp, fontWeight = FontWeight.Bold) },
+            onDismissRequest = vm::cancelRestore,
+            title = { Text("确认恢复这份备份？", fontSize = 18.sp, fontWeight = FontWeight.Bold) },
             text = {
-                Text(
-                    "当前在册 ${st.items.size} 只持仓、${st.dividends.size} 笔分红、${st.watch.size} 只观望，导入后将被覆盖。",
-                    fontSize = 13.sp, lineHeight = 19.sp
-                )
+                Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    backup.exportedAt?.let {
+                        Text("导出时间  $it", color = Palette.Primary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                    }
+                    Text("恢复后将覆盖全部市场的持仓、观望、分红和设置。", fontSize = 13.sp, color = Palette.Ink2)
+                    Row(Modifier.fillMaxWidth()) {
+                        Text("记录", Modifier.weight(1f), fontSize = 12.sp, color = Palette.Sub)
+                        Text("当前", Modifier.weight(0.8f), fontSize = 12.sp, color = Palette.Sub)
+                        Text("恢复后", Modifier.weight(0.8f), fontSize = 12.sp, color = Palette.Sub)
+                    }
+                    HorizontalDivider(color = Palette.Line)
+                    listOf(
+                        Triple("持仓", st.globalCounts[0], data.items.size),
+                        Triple("观望", st.globalCounts[1], data.watch.size),
+                        Triple("分红", st.globalCounts[2], data.dividends.size),
+                        Triple("成交流水", st.globalCounts[3], backup.trades?.size)
+                    ).forEach { (label, current, incoming) ->
+                        Row(Modifier.fillMaxWidth()) {
+                            Text(label, Modifier.weight(1f), fontSize = 13.sp)
+                            Text(current.toString(), Modifier.weight(0.8f), fontSize = 13.sp)
+                            Text(incoming?.toString() ?: "保留", Modifier.weight(0.8f), fontSize = 13.sp,
+                                color = if (incoming != null && incoming < current) Palette.Up else Palette.Primary,
+                                fontWeight = FontWeight.Bold)
+                        }
+                    }
+                    if (backup.trades == null) {
+                        Text("旧备份不包含成交流水。会保留手机原有流水，请留意与持仓的差异。", fontSize = 12.sp, color = Palette.GoldDeep)
+                    } else Text("备份内的成交流水会替换当前流水。", fontSize = 12.sp, color = Palette.Ink2)
+                    if (data.warnings.isNotEmpty()) Text(data.warnings.take(3).joinToString("\n"), color = Palette.GoldDeep, fontSize = 12.sp)
+                }
             },
-            confirmButton = {
-                TextButton(onClick = {
-                    showImport = false
-                    importJson.launch(arrayOf("application/json", "*/*"))
-                }) { Text("导入", color = Palette.Up) }
-            },
-            dismissButton = {
-                TextButton(onClick = { showImport = false }) { Text("取消", color = Palette.Sub) }
-            },
+            confirmButton = { TextButton(onClick = vm::confirmRestore) { Text("确认覆盖", color = Palette.Up) } },
+            dismissButton = { TextButton(onClick = vm::cancelRestore) { Text("取消", color = Palette.Sub) } },
             containerColor = Palette.Card
         )
     }
@@ -164,18 +181,35 @@ fun SettingsScreen(vm: LedgerViewModel, onBack: () -> Unit) {
             Spacer(Modifier.width(56.dp))
         }
 
-        SectionHead("收息目标")
+        Spacer(Modifier.height(14.dp))
+        CardBox(onClick = onAlerts) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text("提醒中心", fontWeight = FontWeight.SemiBold, color = Palette.Ink, modifier = Modifier.weight(1f))
+                Text("通知设置与记录  ›", color = Palette.Primary, fontSize = 13.sp)
+            }
+        }
+        SectionHead("${st.exchange.title}收息目标 · ${st.exchange.currency}")
         CardBox {
             Field(
-                "月收息目标（元）", monthGoal, { monthGoal = it }, numeric = true
+                "月收息目标（${st.exchange.unit}）", monthGoal, { monthGoal = it }, numeric = true
             )
             Field(
-                "年度生活支出（元）", annualExpense, { annualExpense = it }, numeric = true
+                "年度生活支出（${st.exchange.unit}）", annualExpense, { annualExpense = it }, numeric = true
             )
             Field(
-                "默认红利税率（%）", taxDefault, { taxDefault = it }, numeric = true
+                if (st.exchange == com.zangu.ledger.domain.model.Exchange.CN) "默认红利税率（%）" else "预估分红税率（%）", taxDefault, { taxDefault = it }, numeric = true
+            )
+            if (st.exchange != com.zangu.ledger.domain.model.Exchange.CN) Text("未设置时按 0% 预估，仅用于本市场。实际到账请按券商记录填写。", fontSize = 12.sp, color = Palette.Sub, modifier = Modifier.padding(bottom = 8.dp))
+            val goalsValid = listOf(monthGoal, annualExpense).all {
+                it.isBlank() || (Fmt.toNum(it) ?: -1.0) >= 0.0
+            }
+            val taxValid = taxDefault.isBlank() || (Fmt.toNum(taxDefault) ?: -1.0) in 0.0..100.0
+            if (!goalsValid || !taxValid) Text(
+                if (!goalsValid) "目标和支出请填写非负数" else "税率范围为 0–100%",
+                fontSize = 12.sp, color = Palette.Up
             )
             Button(
+                enabled = goalsValid && taxValid,
                 onClick = {
                     vm.saveCfg(
                         monthGoal = Fmt.toNum(monthGoal) ?: 0.0,
@@ -190,7 +224,7 @@ fun SettingsScreen(vm: LedgerViewModel, onBack: () -> Unit) {
             ) { Text("保存设置", fontSize = 14.sp) }
         }
 
-        SectionHead("数据备份")
+        SectionHead("数据备份 · 全部市场")
         CardBox {
             OutlinedButton(
                 onClick = { exportJson.launch("zangu_backup_$stamp.json") },
@@ -198,31 +232,31 @@ fun SettingsScreen(vm: LedgerViewModel, onBack: () -> Unit) {
                 shape = RoundedCornerShape(9.dp),
                 colors = ButtonDefaults.outlinedButtonColors(contentColor = Palette.Ink2),
                 border = androidx.compose.foundation.BorderStroke(1.dp, Palette.Line2)
-            ) { Text("导出备份（JSON）", fontSize = 13.5.sp) }
+            ) { Text("导出备份（含成交流水）", fontSize = 13.5.sp) }
             Spacer(Modifier.height(8.dp))
             OutlinedButton(
-                onClick = { showImport = true },
+                onClick = { importJson.launch(arrayOf("application/json", "*/*")) },
                 modifier = Modifier.fillMaxWidth().height(44.dp),
                 shape = RoundedCornerShape(9.dp),
                 colors = ButtonDefaults.outlinedButtonColors(contentColor = Palette.Ink2),
                 border = androidx.compose.foundation.BorderStroke(1.dp, Palette.Line2)
-            ) { Text("导入备份（覆盖当前数据）", fontSize = 13.5.sp) }
+            ) { Text("导入备份（先预览）", fontSize = 13.5.sp) }
             Spacer(Modifier.height(8.dp))
             OutlinedButton(
-                onClick = { exportTaxPdf.launch("zangu_tax_report_$stamp.pdf") },
+                onClick = { exportTaxPdf.launch("zangu_tax_report_${st.exchange.currency}_$stamp.pdf") },
                 modifier = Modifier.fillMaxWidth().height(44.dp),
                 shape = RoundedCornerShape(9.dp),
                 colors = ButtonDefaults.outlinedButtonColors(contentColor = Palette.Ink2),
                 border = androidx.compose.foundation.BorderStroke(1.dp, Palette.Line2)
-            ) { Text("导出年度税报（PDF）", fontSize = 13.5.sp) }
+            ) { Text("导出${st.exchange.title}年度税报（PDF）", fontSize = 13.5.sp) }
             Spacer(Modifier.height(8.dp))
             OutlinedButton(
-                onClick = { exportTaxCsv.launch("zangu_tax_report_$stamp.csv") },
+                onClick = { exportTaxCsv.launch("zangu_tax_report_${st.exchange.currency}_$stamp.csv") },
                 modifier = Modifier.fillMaxWidth().height(44.dp),
                 shape = RoundedCornerShape(9.dp),
                 colors = ButtonDefaults.outlinedButtonColors(contentColor = Palette.Ink2),
                 border = androidx.compose.foundation.BorderStroke(1.dp, Palette.Line2)
-            ) { Text("导出年度税报（CSV）", fontSize = 13.5.sp) }
+            ) { Text("导出${st.exchange.title}年度税报（CSV）", fontSize = 13.5.sp) }
         }
 
         SectionHead("危险操作")
@@ -244,7 +278,7 @@ fun SettingsScreen(vm: LedgerViewModel, onBack: () -> Unit) {
         CardBox {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                 Text("版本", fontSize = 12.sp, color = Palette.Sub)
-                Text("2.5.5", style = NumStyle.copy(fontSize = 12.sp), color = Palette.Ink2)
+                Text(com.zangu.ledger.BuildConfig.VERSION_NAME, style = NumStyle.copy(fontSize = 12.sp), color = Palette.Ink2)
             }
             Spacer(Modifier.height(6.dp))
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
@@ -255,7 +289,7 @@ fun SettingsScreen(vm: LedgerViewModel, onBack: () -> Unit) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                 Text("在册记录", fontSize = 12.sp, color = Palette.Sub)
                 Text(
-                    "${st.items.size} 只持仓 · ${st.dividends.size} 笔分红 · ${st.watch.size} 只观望",
+                    "${st.globalCounts[0]} 只持仓 · ${st.globalCounts[2]} 笔分红 · ${st.globalCounts[1]} 只观望",
                     fontSize = 12.sp, color = Palette.Ink2
                 )
             }
@@ -272,7 +306,7 @@ fun SettingsScreen(vm: LedgerViewModel, onBack: () -> Unit) {
 
         Spacer(Modifier.height(24.dp))
         Text(
-            "攒股收息账本 · v2.5.5 安卓版",
+            "攒股收息账本 · v${com.zangu.ledger.BuildConfig.VERSION_NAME} 安卓版",
             fontSize = 11.sp, color = Palette.Sub,
             modifier = Modifier.fillMaxWidth().padding(bottom = 80.dp),
             textAlign = androidx.compose.ui.text.style.TextAlign.Center

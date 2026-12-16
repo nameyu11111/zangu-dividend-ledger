@@ -45,7 +45,7 @@ class CalcTest {
     }
 
     @Test
-    fun `一个月内买入的批次扣20%`() {
+    fun `一个月内买入的批次扣百分之二十`() {
         val it = item(lots = listOf(Lot("2026-11-20", 20000.0)))   // 约 19 天
         assertEquals(0.80, Calc.afterTaxFactor(it, today), 0.0001)
     }
@@ -98,7 +98,7 @@ class CalcTest {
 }
 
 /**
- * 买卖手续费口径（用户 2026-12-10 要求）：
+ * 买卖手续费口径：
  * 买入手续费计入成本；卖出已实现盈亏要扣手续费。
  */
 class TradeFeeTest {
