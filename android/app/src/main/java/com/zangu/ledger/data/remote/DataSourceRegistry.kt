@@ -1,5 +1,10 @@
 package com.zangu.ledger.data.remote
 
+import com.zangu.ledger.domain.model.Quote
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+
 /**
  * 数据源注册表：按优先级排列，逐个尝试，全失败才向用户报错。
  *
@@ -19,23 +24,31 @@ class DataSourceRegistry {
     fun addDividend(src: DividendDataSource) { dividends.add(src) }
     fun prependDividend(src: DividendDataSource) { dividends.add(0, src) }
 
-    /**
-     * 逐个源尝试，返回第一个成功且非空的结果。
-     *
-     * 注意：必须显式切到 IO —— suspend 函数自己不会切线程，
-     * 在 viewModelScope（主线程调度器）里调用会直接抛 NetworkOnMainThreadException（实测踩过）。
-     */
-    suspend fun quotes(codes: List<Pair<String, Int>>): Map<String, com.zangu.ledger.domain.model.Quote> =
-        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+    /** 单个源只返回部分代码时，后备源只请求缺失或不合格的部分。 */
+    suspend fun quotes(
+        codes: List<Pair<String, Int>>,
+        accept: (Quote) -> Boolean = { it.price.isFinite() && it.price > 0.0 }
+    ): Map<String, Quote> = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+        val result = linkedMapOf<String, Quote>()
+        var missing = codes.distinctBy { it.first }
         for (s in markets) {
-            // 不要静默吞异常：调试期必须能看到每个源为什么失败
-            val r = runCatching { s.fetchQuotes(codes) }
-                .onFailure { android.util.Log.w("Zangu", "行情源[${s.name}] 异常: ${it.javaClass.simpleName}: ${it.message}") }
-                .getOrNull()
-            android.util.Log.d("Zangu", "行情源[${s.name}] 返回 ${r?.size ?: 0} 条")
-            if (!r.isNullOrEmpty()) return@withContext r
+            if (missing.isEmpty()) break
+            currentCoroutineContext().ensureActive()
+            val data = try {
+                s.fetchQuotes(missing)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                android.util.Log.w("Zangu", "行情源[${s.name}] 异常: ${e.javaClass.simpleName}")
+                continue
+            }
+            for ((code, _) in missing) {
+                val quote = data[code] ?: continue
+                if (quote.code == code && accept(quote)) result[code] = quote
+            }
+            missing = missing.filterNot { it.first in result }
         }
-        emptyMap()
+        result
     }
 
     suspend fun quoteOne(code: String, market: Int): com.zangu.ledger.domain.model.Quote? =

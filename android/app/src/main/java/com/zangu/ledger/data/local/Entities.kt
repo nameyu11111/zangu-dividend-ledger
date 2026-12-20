@@ -102,7 +102,13 @@ data class CfgEntity(
     /** 行情最后更新时间，用于判断是否过期 */
     val quoteTime: Long = 0L,
     /** 是否已提示过通知权限（避免反复弹） */
-    val notifyAsked: Boolean = false
+    val notifyAsked: Boolean = false,
+    val hkGoal: Double? = null,
+    val hkExpense: Double? = null,
+    val hkTax: Double? = null,
+    val usGoal: Double? = null,
+    val usExpense: Double? = null,
+    val usTax: Double? = null
 )
 
 /**
@@ -127,7 +133,11 @@ data class TradeEntity(
     val netAmount: Double,
     /** 卖出时的成本价快照，用于算已实现盈亏；买入记重算后的成本 */
     val costPrice: Double,
-    val createdAt: Long
+    val createdAt: Long,
+    /** 截图中的实际成交时分或时分秒，旧记录和手记留空，不能拿录入时间替代。 */
+    val executionTime: String? = null,
+    /** 成交前的实际持仓与批次，用于更正错账；升级前的流水为 null。 */
+    val beforeState: String? = null
 )
 
 /**

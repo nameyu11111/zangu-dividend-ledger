@@ -4,6 +4,8 @@
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+
     <application
         android:name=".App"
         android:icon="@mipmap/ic_launcher"
@@ -12,10 +14,14 @@
         android:label="攒股收息"
         android:supportsRtl="true"
         android:theme="@style/Theme.Zangu">
+        <service
+            android:name=".data.notify.ReminderJobService"
+            android:exported="true"
+            android:permission="android.permission.BIND_JOB_SERVICE" />
         <activity
             android:name=".MainActivity"
             android:exported="true"
-            android:label="攒股收息"
+            android:launchMode="singleTop"
             android:theme="@style/Theme.Zangu">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />

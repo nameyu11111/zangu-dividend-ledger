@@ -11,6 +11,7 @@ class EastmoneyDividend : DividendDataSource {
     override val name = "东方财富/天天基金"
 
     override suspend fun fetchHistory(code: String): List<DivRecord> {
+        if (!code.matches(Regex("[0-9]{6}"))) return emptyList()
         // ① 股票：一次请求
         runCatching { fetchStockDivs(code) }.getOrNull()?.let { if (it.isNotEmpty()) return it }
         // ② 基金：二分翻页，只取今年+去年

@@ -25,7 +25,7 @@ import com.zangu.ledger.ui.theme.Palette
 /**
  * 「达到加仓条件的标的」弹层（对齐网页版 showYieldTip）：
  * 每只一行 —— 现价、每股年派息、股息率 ≥ 阈值；已持仓的带「记录加仓」按钮，观望的没有。
- * 用户 2026-12-10 定：弹层里不放灰色的解释文字。
+ * 弹层里不放灰色的解释文字。
  */
 @Composable
 internal fun HitsSheet(
@@ -35,7 +35,7 @@ internal fun HitsSheet(
     onAdd: (LedgerItem, Double) -> Unit
 ) {
     BottomSheet(
-        title = "达到加仓条件的标的",
+        title = "股息率达标",
         confirmText = "关闭",
         onDismiss = onClose,
         onConfirm = onClose

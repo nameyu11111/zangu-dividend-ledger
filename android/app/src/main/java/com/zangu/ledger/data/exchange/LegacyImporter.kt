@@ -1,5 +1,6 @@
 package com.zangu.ledger.data.exchange
 
+import com.zangu.ledger.domain.model.Exchange
 import com.zangu.ledger.data.local.CfgEntity
 import com.zangu.ledger.data.local.DividendEntity
 import com.zangu.ledger.data.local.DivHistEntity
@@ -28,9 +29,10 @@ object LegacyImporter {
         val warnings: List<String>
     )
 
-    fun parse(json: String): Parsed {
+    fun parse(json: String): Parsed = parse(JSONObject(json))
+
+    internal fun parse(root: JSONObject): Parsed {
         val warnings = ArrayList<String>()
-        val root = JSONObject(json)
 
         // ---- cfg ----
         val cfgObj = root.optJSONObject("cfg") ?: JSONObject()
@@ -43,6 +45,12 @@ object LegacyImporter {
             monthGoal = cfgObj.optDouble("monthGoal", 0.0),
             yearGoal = cfgObj.optDouble("yearGoal", 0.0),
             taxDefault = cfgObj.optDouble("taxDefault", 0.0),
+            hkGoal = cfgObj.optDoubleOrNull("hkGoal")?.takeIf { it >= 0.0 },
+            hkExpense = cfgObj.optDoubleOrNull("hkExpense")?.takeIf { it >= 0.0 },
+            hkTax = cfgObj.optDoubleOrNull("hkTax")?.takeIf { it in 0.0..100.0 },
+            usGoal = cfgObj.optDoubleOrNull("usGoal")?.takeIf { it >= 0.0 },
+            usExpense = cfgObj.optDoubleOrNull("usExpense")?.takeIf { it >= 0.0 },
+            usTax = cfgObj.optDoubleOrNull("usTax")?.takeIf { it in 0.0..100.0 },
             yieldOrder = order.joinToString(","),
             quoteTime = cfgObj.optLong("quoteTime", 0L)
         )
@@ -63,7 +71,7 @@ object LegacyImporter {
                 ItemEntity(
                     id = id,
                     code = code,
-                    market = o.optInt("market", if (code.first() in "659") 1 else 0),
+                    market = o.optInt("market", Exchange.market(code)),
                     name = o.optStr("name").ifBlank { code },
                     shares = shares,
                     cost = cost,
@@ -104,7 +112,7 @@ object LegacyImporter {
                 WatchEntity(
                     id = o.optStr("id").ifBlank { "w_" + code },
                     code = code,
-                    market = o.optInt("market", if (code.first() in "659") 1 else 0),
+                    market = o.optInt("market", Exchange.market(code)),
                     name = o.optStr("name").ifBlank { code },
                     addYield = o.optDouble("addYield", 0.0),
                     note = o.optStr("note"),
@@ -179,7 +187,7 @@ object LegacyImporter {
                         name = o.optStr("name").ifBlank { null },
                         date = o.optStr("dt").take(10).ifBlank { null },
                         updatedAt = o.optLong("ts", 0L),
-                        tradeTime = o.optLong("ts", 0L)
+                        tradeTime = o.optLong("tradeTime", o.optLong("ts", 0L))
                     )
                 )
             }

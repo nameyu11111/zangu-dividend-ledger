@@ -1,73 +1,83 @@
 package com.zangu.ledger.data.notify
 
 import android.Manifest
+import android.annotation.SuppressLint
 import android.app.NotificationChannel
 import android.app.NotificationManager
+import android.app.PendingIntent
 import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import androidx.core.app.NotificationCompat
-import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
+import com.zangu.ledger.MainActivity
 import com.zangu.ledger.R
-import com.zangu.ledger.domain.model.YieldHit
+import com.zangu.ledger.domain.notify.AlertGroup
 import com.zangu.ledger.domain.notify.Notifier
 
-/**
- * 系统通知实现（方案1 就够用，不依赖服务器）。
- *
- * 注意：小米澎湃 OS 默认可能限制通知，首次弹通知前应引导用户允许；
- * 这里做能力探测，没有权限时静默降级为不弹（页面顶部提示条仍然会显示）。
- */
 class LocalNotifier(private val context: Context) : Notifier {
+    private val manager = context.getSystemService(NotificationManager::class.java)
 
-    private val manager = NotificationManagerCompat.from(context)
-
-    private fun ensureChannel() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val ch = NotificationChannel(
-                CHANNEL_ID, "账本提醒", NotificationManager.IMPORTANCE_DEFAULT
-            ).apply { description = "加仓阈值与分红到账提醒" }
-            context.getSystemService(NotificationManager::class.java)?.createNotificationChannel(ch)
-        }
+    init {
+        // 沿用旧渠道，保留用户在系统中设置的响铃和静音偏好。
+        manager.createNotificationChannel(NotificationChannel(
+            CHANNEL, "账本提醒", NotificationManager.IMPORTANCE_DEFAULT
+        ).apply {
+            description = "股息率达标与预计分红日提醒"
+            lockscreenVisibility = NotificationCompat.VISIBILITY_PRIVATE
+        })
     }
 
-    private fun canNotify(): Boolean {
-        if (Build.VERSION.SDK_INT >= 33 &&
-            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS)
-            != PackageManager.PERMISSION_GRANTED
-        ) return false
-        return manager.areNotificationsEnabled()
+    override fun canNotify(): Boolean = (Build.VERSION.SDK_INT < 33 || ContextCompat.checkSelfPermission(
+        context, Manifest.permission.POST_NOTIFICATIONS
+    ) == PackageManager.PERMISSION_GRANTED) && manager.areNotificationsEnabled() &&
+        (manager.getNotificationChannel(CHANNEL)?.importance ?: NotificationManager.IMPORTANCE_NONE) >
+            NotificationManager.IMPORTANCE_NONE
+
+    override fun post(group: AlertGroup, hideDetails: Boolean): Boolean = send(
+        if (group.forecast) DIVIDEND else THRESHOLD,
+        if (hideDetails) "攒股收息 · 新提醒" else group.title,
+        if (hideDetails) "打开提醒中心查看详情" else group.body
+    )
+
+    override fun test() = send(TEST, "攒股收息 · 测试通知", "通知通道可用，点击返回提醒中心")
+
+    override fun cancelAlerts() {
+        manager.cancel(DIVIDEND)
+        manager.cancel(THRESHOLD)
+        manager.cancel(TEST)
     }
 
-    override fun notifyHits(hits: List<YieldHit>) {
-        if (hits.isEmpty() || !canNotify()) return
-        ensureChannel()
-        val title = if (hits.size == 1) "${hits[0].name} 达到加仓条件"
-                    else "${hits.size} 只达到加仓条件"
-        val body = hits.take(3).joinToString("、") {
-            "${it.name} ${percent(it.currentYield)}（≥${trimNum(it.threshold)}%）"
-        } + if (hits.size > 3) " 等" else ""
-        notifyText(title, body)
-    }
-
-    override fun notifyText(title: String, body: String) {
-        if (!canNotify()) return
-        ensureChannel()
-        val n = NotificationCompat.Builder(context, CHANNEL_ID)
+    @SuppressLint("MissingPermission")
+    private fun send(id: Int, title: String, body: String): Boolean {
+        if (!canNotify()) return false
+        val open = PendingIntent.getActivity(context, id, Intent(context, MainActivity::class.java).apply {
+            action = if (id == TEST) OPEN_SETTINGS else OPEN_CENTER
+            flags = Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
+        }, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+        val public = NotificationCompat.Builder(context, CHANNEL)
+            .setSmallIcon(R.drawable.ic_stat_notify).setContentTitle("攒股收息")
+            .setContentText("有新的账本提醒").build()
+        val n = NotificationCompat.Builder(context, CHANNEL)
             .setSmallIcon(R.drawable.ic_stat_notify)
-            .setContentTitle(title)
-            .setContentText(body)
+            .setContentTitle(title).setContentText(body)
             .setStyle(NotificationCompat.BigTextStyle().bigText(body))
-            .setPriority(NotificationCompat.PRIORITY_DEFAULT)
-            .setAutoCancel(true)
-            .build()
-        try { manager.notify(System.currentTimeMillis().toInt(), n) } catch (_: SecurityException) { }
+            .setVisibility(NotificationCompat.VISIBILITY_PRIVATE).setPublicVersion(public)
+            .setCategory(NotificationCompat.CATEGORY_REMINDER)
+            .setContentIntent(open).setAutoCancel(true).build()
+        return try {
+            manager.notify(id, n)
+            true
+        } catch (_: SecurityException) { false }
     }
 
-    private fun percent(v: Double): String = String.format("%.2f%%", v * 100)
-    private fun trimNum(v: Double): String =
-        if (v % 1.0 == 0.0) v.toInt().toString() else String.format("%.1f", v)
-
-    companion object { private const val CHANNEL_ID = "yield_hit" }
+    companion object {
+        const val CHANNEL = "yield_hit"
+        const val OPEN_CENTER = "com.zangu.ledger.OPEN_REMINDERS"
+        const val OPEN_SETTINGS = "com.zangu.ledger.OPEN_REMINDER_SETTINGS"
+        private const val THRESHOLD = 2901
+        private const val DIVIDEND = 2902
+        private const val TEST = 2903
+    }
 }

@@ -21,8 +21,8 @@ android {
         applicationId = "com.zangu.ledger"
         minSdk = 26
         targetSdk = 35
-        versionCode = 20
-        versionName = "2.5.5"
+        versionCode = 25
+        versionName = "3.0.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
@@ -53,6 +53,7 @@ android {
         }
         // debug 也优先用本机正式证书，保证 adb install -r 覆盖安装不丢数据
         debug {
+            if (project.hasProperty("isolatedOcrTest")) applicationIdSuffix = ".ocrtest"
             signingConfig = if (keystorePropsFile.exists()) {
                 signingConfigs.getByName("release")
             } else {
@@ -79,6 +80,9 @@ dependencies {
     implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.8.6")
     implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.8.6")
     implementation("androidx.core:core-ktx:1.13.1")
+
+    // 内置中文 OCR，首次使用无需下载模型
+    implementation("com.google.mlkit:text-recognition-chinese:16.0.1")
 
     // Room：本地数据库（SOP 三·3：带 version + Migration 骨架，禁止 destructive fallback）
     implementation("androidx.room:room-runtime:2.6.1")
